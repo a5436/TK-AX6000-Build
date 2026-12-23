@@ -1,0 +1,37 @@
+{
+	"admin/services/nlbw": {
+		"order": 80,
+		"action": {
+			"type": "alias",
+			"path": "admin/services/nlbw/display"
+		},
+		"depends": {
+			"acl": [ "luci-app-nlbwmon" ],
+			"uci": { "nlbwmon": true }
+		}
+	},
+
+	"admin/services/nlbw/display": {
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "nlbw/display"
+		}
+	},
+
+	"admin/services/nlbw/config": {
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "nlbw/config"
+		}
+	},
+
+	"admin/services/nlbw/backup": {
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "nlbw/backup"
+		}
+	}
+}

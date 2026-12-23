@@ -1,0 +1,2 @@
+# fw4 picks up the current validated snapshot on every start and reload.
+include "/var/run/tk-guard/*.nft"

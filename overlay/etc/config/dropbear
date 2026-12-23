@@ -1,0 +1,15 @@
+# See https://openwrt.org/docs/guide-user/base-system/dropbear
+#
+# SSH is off on a shipped unit. The owner turns it on from the web when a unit
+# needs support - /cgi-bin/luci/admin/system/admin, the SSH Access section - and
+# that page also drives this same option, so ticking it persists across reboots.
+# The first-boot script writes this value again, which is what keeps a factory
+# reset from bringing SSH back.
+config dropbear main
+	option enable '0'
+	option PasswordAuth 'on'
+	option RootPasswordAuth 'on'
+	option Port         '22'
+#	option BannerFile   '/etc/banner'
+#	option LocalPortForward 'off'
+#	option RemotePortForward 'off'

@@ -1,0 +1,17 @@
+{#
+	luci-theme-argon
+	Copyright 2020 Jerrykuku <jerrykuku@qq.com>
+	luci-theme-material: Copyright 2015 Lutty Yang <lutty@wcan.in>
+	Licensed to the public under the Apache License 2.0.
+	TK customization: omit the login-page version and attribution display.
+-#}
+
+</div>
+</div>
+</div>
+<script>
+	// Keep the original theme's page context for login scripts.
+	var luciLocation = {{ ctx.path }};
+</script>
+</body>
+</html>

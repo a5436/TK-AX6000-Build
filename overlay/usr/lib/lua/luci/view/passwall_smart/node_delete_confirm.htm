@@ -1,0 +1,38 @@
+<style>
+/* Keep PassWall's three display/test fields in the form for its native scripts. */
+form:has(#tk-socks-import-entry) .cbi-section:has(> [id="cbi-passwall-@global_other[0]"]) {
+	display: none !important;
+}
+/* PassWall balances the toolbar padding against the options block above it.
+   When that block is hidden, its measurement adds a large blank area. */
+#cbi-passwall:has(> #tk-socks-import-entry) > .pw-toolbar {
+	justify-content: center;
+	gap: 5px;
+	margin: 0 !important;
+	padding: 3px 8px !important;
+}
+#cbi-passwall:has(> #tk-socks-import-entry) > #node_list {
+	margin-top: 3px !important;
+}
+form:has(#tk-socks-import-entry) > .cbi-page-actions,
+#cbi-passwall:has(> #tk-socks-import-entry) #node_list input.cbi-button-apply[id^="apply_"] {
+	display: none !important;
+}
+</style>
+<script type="text/javascript">
+// The list's own delete button navigates straight through, and dropping a node
+// can leave a bound phone fail-closed the moment the proxy is rebuilt. Ask
+// first, and say what it costs. node_action() is a global from the template that
+// renders above this one, so replacing it here is enough.
+(function () {
+	if (typeof node_action !== 'function') return;
+	var original = node_action;
+	window.node_action = function (action, cbi_id, extra) {
+		if (action === 'del' && !confirm('删除这个节点？\n\n正在使用它的设备会因为没有可用节点而断网，可以在“设备绑定”里重新选择节点。'))
+			return;
+		if (action === 'del_all' && !confirm('清空所有节点？\n\n所有正在使用节点的设备都会断网。'))
+			return;
+		return original(action, cbi_id, extra);
+	};
+})();
+</script>

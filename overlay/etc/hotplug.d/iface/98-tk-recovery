@@ -1,0 +1,23 @@
+#!/bin/sh
+# Sourced by hotplug: isolate all variables and never delay netifd.
+if [ "$INTERFACE" = wan ] && [ "$ACTION" = ifup ]; then
+ (
+  state=/var/run/passwall-smart-incremental
+  mkdir -p "$state"
+  exec 7>"$state/wan.lock"
+  flock -n 7 || exit 0
+  now="$(cut -d. -f1 /proc/uptime)"
+  last="$(cat "$state/wan.at" 2>/dev/null)"
+  [ -z "$last" ] || [ "$((now-last))" -ge 60 ] || exit 0
+  echo "$now" > "$state/wan.at"
+  sleep 3
+  guard=/usr/libexec/passwall-smart/wifi-killswitch
+  "$guard" --maintain || logger -t tk-guard "WAN up: protection needs attention"
+  [ -f "$state/config.hash" ] || exit 0
+  if [ -s "$state/failed" ]; then
+    /usr/libexec/passwall-smart/incremental-apply 7>&- || logger -t tk-proxy "WAN retry deferred"
+  else
+    /usr/libexec/passwall-smart/config-watchdog 7>&-
+  fi
+ ) </dev/null >/dev/null 2>&1 &
+fi

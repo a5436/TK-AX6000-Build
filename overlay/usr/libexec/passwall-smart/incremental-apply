@@ -1,0 +1,166 @@
+#!/bin/sh
+MANAGER=/usr/libexec/passwall-smart/incremental-manager.lua
+STATE=/var/run/passwall-smart-incremental
+LOG=/tmp/passwall-smart-incremental-apply.log
+LOCK=$STATE/lock
+HEALTH=/usr/libexec/passwall-smart/slot-health
+
+mkdir -p "$STATE"
+# Kernel locking is released on abnormal parent exit. Keep the directory as a
+# compatibility guard for an older already-running apply or orphaned manager.
+kernel_lock=false
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$STATE/apply.flock" || exit 1
+  flock -n 9 || exit 75
+  kernel_lock=true
+fi
+task_running() {
+  # Read full procfs argv: minimal BusyBox ps may truncate a manager command.
+  # The real Lua scanner is read-only; close FD 9 in all child processes.
+  /usr/bin/lua - "$$" "$MANAGER" "$0" 9>&- <<'LUA'
+local me, manager, app = arg[1], arg[2], arg[3]
+local function read(path)
+  local f=io.open(path,"rb");if not f then return nil end
+  local data=f:read("*a");f:close();return data
+end
+local function matches(data)
+  local argv={};for word in (data or ""):gmatch("[^%z]+") do argv[#argv+1]=word end
+  for i,word in ipairs(argv) do
+    if word==app or (word==manager and argv[i+1]=="apply") then return true end
+  end
+  return false
+end
+local scan=io.popen("ls -1 /proc");if not scan then os.exit(0) end
+local count=0
+for pid in scan:lines() do
+  if pid:match("^%d+$") then
+    count=count+1
+    if pid~=me and matches(read("/proc/"..pid.."/cmdline")) then
+      local ancestor,own=pid,false
+      for _=1,100 do
+        if ancestor==me then own=true;break end
+        local status=read("/proc/"..ancestor.."/status")
+        local parent=status and status:match("\nPPid:%s*(%d+)")
+        if not parent or parent==ancestor or parent=="0" then break end
+        ancestor=parent
+      end
+      if not own and matches(read("/proc/"..pid.."/cmdline")) then scan:close();os.exit(0) end
+    end
+  end
+end
+scan:close();os.exit(count>0 and 1 or 0)
+LUA
+}
+if ! mkdir "$LOCK" 2>/dev/null; then
+  [ "$kernel_lock" = true ] || exit 75
+  owner_pid=""; owner_start=""
+  [ ! -f "$LOCK/owner" ] || read -r owner_pid owner_start <"$LOCK/owner"
+  case "$owner_pid:$owner_start" in
+    *[!0-9:]*|:*|*:) ;;
+    *)
+      if kill -0 "$owner_pid" 2>/dev/null &&
+         [ "$(awk '{print $22}' "/proc/$owner_pid/stat" 2>/dev/null)" = "$owner_start" ]; then exit 75; fi ;;
+  esac
+  task_running && exit 75
+  # Never recursively delete: unknown contents make recovery stop safely.
+  rm -f "$LOCK/owner" "$LOCK/owner.tmp"
+  rmdir "$LOCK" 2>/dev/null || exit 75
+  mkdir "$LOCK" 2>/dev/null || exit 75
+fi
+release_lock() { rm -f "$LOCK/owner" "$LOCK/owner.tmp"; rmdir "$LOCK" 2>/dev/null || :; }
+trap release_lock EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s %s\n' "$$" "$(awk '{print $22}' /proc/$$/stat)" >"$LOCK/owner.tmp" || exit 1
+mv "$LOCK/owner.tmp" "$LOCK/owner" || exit 1
+: > "$LOG"
+touch "$STATE/pending"
+config_hash() { { uci -q show passwall_smart; uci -q show passwall; } | md5sum | cut -d' ' -f1; }
+snapshot="$(config_hash)"
+
+# Refresh this first. Even if the proxy update fails, managed Wi-Fi clients
+# fail closed instead of falling back to the router's local WAN address.
+#
+# Nothing here releases a bound device. A device whose node is broken stays
+# blocked - that is the product's promise - and one slot failing no longer
+# aborts the deploy: the engine skips that slot and deploys the rest, so a
+# single unreachable node cannot take the other devices offline. The next
+# attempt retries the skipped slot (the page save, the boot deadline, or the
+# watchdog while /var/run/passwall-smart-incremental/failed is present).
+cleanup_candidates() {
+  for newpidfile in "$STATE"/*.newpid; do
+    [ -f "$newpidfile" ] || continue
+    newpid="$(cat "$newpidfile" 2>/dev/null)"
+    case "$newpid" in
+      ''|*[!0-9]*) ;;
+      *)
+        slot="${newpidfile##*/}"; slot="${slot%.newpid}"
+        if "$HEALTH" --owner "$slot" "$newpid"; then kill "$newpid" 2>/dev/null; fi ;;
+    esac
+    rm -f "$newpidfile"
+  done
+}
+fail() {
+  echo "$(date '+%F %T') $1; Guard remains armed; apply not confirmed" >> "$LOG"
+  cleanup_candidates
+  rm -f "$STATE/pending"
+  exit 1
+}
+
+/usr/libexec/passwall-smart/wifi-killswitch >> "$LOG" 2>&1 || fail "wifi kill switch failed"
+
+cleanup_candidates
+
+# FD 9 must not reach the Lua manager or its long-lived Xray/curl descendants,
+# otherwise those children would keep the kernel lock after this owner exits.
+TK_APPLY_SNAPSHOT="$snapshot" lua "$MANAGER" apply 9>&- >> "$LOG" 2>&1
+result=$?
+if [ "$result" = 76 ]; then
+  snapshot="$(config_hash)"
+  /usr/libexec/passwall-smart/wifi-killswitch >> "$LOG" 2>&1 || fail "guard refresh failed"
+  TK_APPLY_SNAPSHOT="$snapshot" lua "$MANAGER" apply 9>&- >> "$LOG" 2>&1 || fail "recovered apply failed"
+elif [ "$result" != 0 ]; then
+  fail "apply failed"
+fi
+
+i=0
+while [ "$i" -lt 10 ]; do
+  i=$((i + 1))
+  nft list table inet passwall_smart_incremental >/dev/null 2>&1 || fail "rules missing"
+  # Only the slots this cycle (re)started can carry a fresh failure worth acting
+  # on; a reused slot is already running and is verified by its listener below.
+  # Stale lines in other logs are ignored on purpose - one lingering benign
+  # notice (xray's "loopback connection detected") used to fail every apply,
+  # and the watchdog then re-applied once a minute for as long as it stayed.
+  for n in $(cat "$STATE/restarted" 2>/dev/null); do
+    if grep -Eqi 'non existing outTag|failed to start|failed to load|failed to listen|address already in use' "/tmp/passwall-smart-inc-$n.log" 2>/dev/null; then
+      fail "xray error"
+    fi
+  done
+  expected="$(sed -n 's/^apply ready for \([0-9][0-9]*\) bindings$/\1/p' "$LOG" | tail -1)"
+  case "$expected" in ''|*[!0-9]*) fail "missing deployed-slot count" ;; esac
+  [ -f "$STATE/ready" ] || fail "missing deployed-slot manifest"
+  listeners=0; declared=0; seen=" "
+  for slot in $(cat "$STATE/ready"); do
+    case "$slot" in ''|*[!0-9]*|0) fail "invalid deployed slot" ;; esac
+    case "$seen" in *" $slot "*) fail "duplicate deployed slot" ;; esac
+    seen="$seen$slot "
+    declared=$((declared + 1))
+    # Manager check validates every listener and its owner in one pass.
+  done
+  [ "$declared" -eq "$expected" ] || fail "deployed-slot count mismatch"
+  if lua "$MANAGER" check 9>&- >> "$LOG" 2>&1; then
+    listeners=$declared
+    [ "$(config_hash)" = "$snapshot" ] || fail "configuration changed during apply; retry required"
+    printf '%s\n' "$snapshot" > "$STATE/config.hash.new" || fail "cannot write verified snapshot"
+    mv "$STATE/config.hash.new" "$STATE/config.hash" || fail "cannot publish verified snapshot"
+    if [ ! -s "$STATE/failed" ]; then
+      /usr/libexec/passwall-smart/binding-snapshot save 9>&- >>"$LOG" 2>&1 || echo "Snapshot deferred" >>"$LOG"
+    fi
+    rm -f "$STATE/pending"
+    echo "$(date '+%F %T') verified $listeners exact deployed listeners" >> "$LOG"
+    exit 0
+  fi
+  sleep 1
+done
+
+fail "listener verification timeout"

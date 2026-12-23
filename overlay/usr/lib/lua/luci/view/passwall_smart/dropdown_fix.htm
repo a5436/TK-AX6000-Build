@@ -1,0 +1,56 @@
+<style>
+/* The section table is a scroll container (overflow: auto), and a dropdown that
+   opens upwards - which is what the first row of 设备绑定 does - is clipped by
+   it: only the lower part of the device list was visible, with the top cut off.
+   Letting the section overflow makes the list render fully, and the rule below
+   keeps it above the widgets of the section before it (the 统一前置中转 fields
+   sit directly above this table). Rows are only raised while one of their own
+   dropdowns is open, so a later row can never cover an earlier one. */
+.cbi-section.cbi-tblsection{overflow:visible !important}
+.cbi-section-table tr.cbi-section-table-row:has(.cbi-dropdown[open]){position:relative;z-index:3}
+/* Start the content at the top of the page: the title and description that used
+   to sit here are gone, and the tab strip already names the page. */
+.main .cbi-map{padding-top:0 !important}
+.main .cbi-map > h2[name="content"]{margin-top:0 !important}
+/* The merged action cell keeps the original LuCI controls together. */
+#cbi-passwall_smart-binding table.tk-binding-combined{table-layout:fixed;width:100%}
+.main #maincontent #cbi-passwall_smart-binding table.tk-binding-combined .cbi-section-table-titles > :nth-child(-n+4){width:calc((100% - 280px) / 4)!important}
+.main #maincontent #cbi-passwall_smart-binding table.tk-binding-combined .cbi-section-table-titles > :last-child{width:280px!important;text-align:center!important}
+.main #maincontent #cbi-passwall_smart-binding td.cbi-section-actions{text-align:center!important}
+.main #maincontent #cbi-passwall_smart-binding .tk-binding-row-actions{
+  display:flex!important;align-items:center;justify-content:center;flex-wrap:wrap;gap:5px;white-space:normal
+}
+.main #maincontent #cbi-passwall_smart-binding .tk-binding-row-actions .cbi-button{width:auto!important;margin:0!important}
+#cbi-passwall_smart-binding .tk-binding-mac-status{
+  display:flex;align-items:center;gap:7px;width:100%
+}
+#cbi-passwall_smart-binding .tk-binding-mac-status > input{flex:1 1 auto;min-width:0}
+#cbi-passwall_smart-binding .tk-binding-lamp{
+  display:inline-block;flex:0 0 9px;height:9px;border-radius:50%;background:#f4c542;
+  box-shadow:0 0 6px rgba(244,197,66,.55)
+}
+#cbi-passwall_smart-binding .tk-binding-lamp.is-ready{
+  background:#22c55e;box-shadow:0 0 6px rgba(34,197,94,.8)
+}
+/* The two device pickers and the node picker fill their column - that is the
+   theme's own width:100%. min-width has to be cleared: the theme asks for 18rem,
+   which would push the picker out of its column. */
+td[data-name="mac"] .cbi-dropdown,
+td[data-name="mac2"] .cbi-dropdown{width:100%!important;max-width:100%!important;min-width:0!important}
+.main #maincontent table.cbi-section-table:has(td[data-name="mac"]) td[data-name="node"] select{width:100%!important;max-width:100%!important;min-width:0!important}
+/* The two cells holding the pickers drop their outer padding, so the pair sits
+   as close together as their own boxes allow. */
+.main #maincontent table.cbi-section-table:has(td[data-name="mac"]) td[data-name="mac"],
+.main #maincontent table.cbi-section-table:has(td[data-name="mac"]) td[data-name="mac2"]{padding-left:.5rem!important;padding-right:.5rem!important}
+/* The picker's closed box shows "MAC (device name - IP)": it ellipsizes instead
+   of spilling out of its column, and the open list keeps its own width. */
+td[data-name="mac"] .cbi-dropdown > ul > li[display="0"],
+td[data-name="mac2"] .cbi-dropdown > ul > li[display="0"]{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The fixed columns need 694px; below this window the card cannot give them that
+   much, so the theme's own layout takes over again. */
+@media screen and (max-width:960px){
+  #cbi-passwall_smart-binding table.tk-binding-combined{table-layout:auto}
+  .main #maincontent #cbi-passwall_smart-binding table.tk-binding-combined .cbi-section-table-titles > th{width:auto!important}
+}
+
+</style>

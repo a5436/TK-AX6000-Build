@@ -1,0 +1,46 @@
+#!/bin/sh
+
+set -e
+
+# Use the packaged LuCI server and its per-device self-signed certificate.
+[ "$(uci -q get nginx._lan)" = server ] || exit 1
+test -x /etc/init.d/tailscale
+test -x /etc/init.d/nginx
+
+uci -q delete nginx._lan.listen || :
+uci add_list nginx._lan.listen='0.0.0.0:666 ssl default_server'
+uci -q del_list nginx._lan.include='restrict_locally' || :
+uci -q del_list nginx._lan.include='tk-management-access' || :
+uci add_list nginx._lan.include='tk-management-access'
+if uci -q get nginx._redirect2ssl >/dev/null; then
+    uci delete nginx._redirect2ssl
+fi
+uci commit nginx
+
+# A device match works even if tailscale0 appears after firewall startup.
+uci -q delete firewall.tk_tailscale || :
+uci -q delete firewall.tk_tailscale_luci || :
+uci batch <<'UCI'
+set firewall.tk_tailscale=zone
+set firewall.tk_tailscale.name='tk_tailscale'
+add_list firewall.tk_tailscale.device='tailscale0'
+set firewall.tk_tailscale.input='REJECT'
+set firewall.tk_tailscale.output='ACCEPT'
+set firewall.tk_tailscale.forward='REJECT'
+set firewall.tk_tailscale_luci=rule
+set firewall.tk_tailscale_luci.name='Allow-Tailscale-LuCI-HTTPS'
+set firewall.tk_tailscale_luci.src='tk_tailscale'
+set firewall.tk_tailscale_luci.family='ipv4'
+set firewall.tk_tailscale_luci.proto='tcp'
+set firewall.tk_tailscale_luci.dest_port='666'
+set firewall.tk_tailscale_luci.target='ACCEPT'
+commit firewall
+UCI
+
+# Start only the daemon. The owner authorizes each router after flashing.
+mkdir -p /etc/tailscale
+chmod 0700 /etc/tailscale
+/etc/init.d/tailscale enable
+if pidof nginx >/dev/null; then
+    /etc/init.d/nginx reload
+fi

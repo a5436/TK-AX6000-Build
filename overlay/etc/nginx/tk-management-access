@@ -1,0 +1,3 @@
+# Permit tailnet IPv4, then apply OpenWrt's existing local address policy.
+allow 100.64.0.0/10;
+include /etc/nginx/restrict_locally;

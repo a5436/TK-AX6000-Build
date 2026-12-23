@@ -1,0 +1,279 @@
+#!/bin/sh
+# Rebuild the per-device proxies whenever the configuration no longer matches
+# what the running proxies were built from.
+#
+# The web UI applies changes through rpcd, which commits uci without running the
+# page's Lua callbacks, and a procd trigger can be missed while the service is
+# restarting. This runs once a minute as the guarantee that a saved binding or
+# node always ends up as a running instance, and it retries until the apply
+# succeeds instead of recording a hash it did not apply.
+#
+# It also picks up a slot the engine had to skip. A binding whose node cannot be
+# reached is left undeployed (its device stays blocked, no direct fallback) and
+# the marker file the engine writes keeps bringing this script back - so a node
+# that only comes back later, or a router that booted before its WAN was up, is
+# repaired without anyone opening the page. The marker is only acted on once it
+# has aged, so a node that is down for good is retried every few minutes rather
+# than every single minute.
+
+STATE=/var/run/passwall-smart-incremental
+HASHFILE="$STATE/config.hash"
+FAILED="$STATE/failed"
+APPLY=/usr/libexec/passwall-smart/incremental-apply
+LOG=/tmp/passwall-smart-incremental-watchdog.log
+
+mkdir -p "$STATE"
+
+# The per-slot cores write their logs into /tmp, which is RAM, and nothing else
+# truncates them - at 41 devices that is a few megabytes a day, so a unit left
+# running for weeks would slowly eat the memory it needs for the proxies. Cap
+# them here, where this script already passes once a minute. The retry logs the
+# boot/reload paths append to are capped with them; the apply log itself is left
+# alone because every apply resets it and the readiness check reads it back.
+find /tmp -maxdepth 1 -type f \( -name 'passwall-smart-inc-*.log' \
+  -o -name 'passwall-smart-incremental-boot.log' \
+  -o -name 'passwall-smart-incremental-reload.log' \
+  -o -name 'passwall-smart-incremental-watchdog.log' \) -size +256k \
+  -exec sh -c ': > "$1"' _ {} \; 2>/dev/null
+
+current="$(
+  {
+    uci -q show passwall_smart 2>/dev/null
+    uci -q show passwall 2>/dev/null
+  } | md5sum | cut -d' ' -f1
+)"
+
+[ -n "$current" ] || exit 0
+
+# Repair protection and retry DHCP independently of the running proxy cores.
+repair_guard() {
+  /usr/libexec/passwall-smart/wifi-killswitch --check ||
+    /usr/libexec/passwall-smart/wifi-killswitch
+}
+if command -v flock >/dev/null 2>&1; then
+  (
+    flock -n 9 || exit 0
+    if ! repair_guard || ! /usr/libexec/passwall-smart/wifi-killswitch --check; then
+      if [ ! -f "$STATE/guard-warning" ]; then logger -t tk-guard "Binding coverage check incomplete"; touch "$STATE/guard-warning"; fi
+    elif [ -f "$STATE/guard-warning" ]; then
+      logger -t tk-guard "Binding coverage verified"; rm -f "$STATE/guard-warning"
+    fi
+    lua /usr/libexec/passwall-smart/runtime-audit.lua
+    if [ -f "$STATE/config.hash" ] && [ "$current" = "$(cat "$HASHFILE")" ] && [ ! -s "$FAILED" ]; then
+      /usr/libexec/passwall-smart/binding-snapshot save || :
+    fi
+    if [ -f "$STATE/dhcp.pending" ]; then
+      lua /usr/libexec/passwall-smart/incremental-manager.lua dhcp
+    fi
+  ) 9>"$STATE/apply.flock" >>"$LOG" 2>&1
+fi
+
+has_route() { ip -4 route show default 2>/dev/null | grep -q '^default '; }
+wan_confirmed_down() {
+  # Use the dashboard's recent local WAN observation. No missing/stale
+  # observation can veto recovery on its own.
+  f=/var/run/passwall-smart-probe/internet
+  [ -s "$f" ] || return 1
+  read -r sample online <"$f" || return 1
+  case "$sample" in ''|*[!0-9]*) return 1;; esac
+  age=$(( $(date +%s)-sample ))
+  [ "$online" = 0 ] && [ "$age" -ge 0 ] && [ "$age" -le 30 ]
+}
+need_apply=false
+if [ "$current" != "$(cat "$HASHFILE" 2>/dev/null)" ]; then
+  # New or changed configuration (or one that has never been applied).
+  need_apply=true
+elif [ -s "$FAILED" ] && has_route && ! wan_confirmed_down && { [ ! -s "$STATE/retry-at" ] ||
+  awk 'NR==FNR {due=$1;next} {exit !(due !~ /^[0-9]+$/ || int($1)>=due)}' "$STATE/retry-at" /proc/uptime; }; then
+  # Only the scheduled watchdog observes the per-device backoff. User edits
+  # retry immediately and never inherit delays from another configuration.
+  need_apply=true
+  export TK_RETRY_DUE=1
+else
+  # One normalized ruleset comparison covers TCP, both DNS paths and UDP.
+  # The manager already checks ownership and listeners for every active slot.
+  if [ "$(nft -s list table inet passwall_smart_incremental 2>/dev/null | sha256sum)" != "$(cat "$STATE/rules.sha" 2>/dev/null)" ] ||
+     ! lua /usr/libexec/passwall-smart/incremental-manager.lua check >>"$LOG" 2>&1; then
+    need_apply=true
+  elif [ -s "$STATE/ready" ] && has_route; then
+    # Bounded background sampling also works when no browser is open.
+    # Verify twice before replacing a live process. Never target a new PID.
+    (
+      flock -n 8 || exit 0
+      set -- $(cat "$STATE/ready")
+      total=$#
+      [ "$total" -gt 0 ] || exit 0
+      pos="$(cat "$STATE/probe-pos" 2>/dev/null)"
+      case "$pos" in ''|*[!0-9]*) pos=0 ;; esac
+      pos=$((pos % total))
+      bad=""
+      todo=$(((total+9)/10))
+      [ "$todo" -ge 3 ] || todo=3
+      [ "$todo" -le 10 ] || todo=10
+      [ "$total" -ge "$todo" ] || todo=$total
+      [ ! -s /var/run/passwall-smart-probe/cpu-high ] || todo=1
+      start="$(cut -d. -f1 /proc/uptime)"
+      slots="$(awk -v p="$pos" -v n="$todo" 'NF {for(i=0;i<n;i++)print $((p+i)%NF+1)}' "$STATE/ready")"
+      # Prioritize recent negative results from either page as well as the rotation.
+      now="$(date +%s)"
+      priority=""
+      for slot in "$@"; do
+        case "$slot" in ''|*[!0-9]*) continue ;; esac
+        cache="/var/run/passwall-smart-probe/health-$slot"
+        [ -s "$cache" ] || continue
+        read -r stamp generation code busy <"$cache" || continue
+        { [ "$code" = 000 ] || [ "$code" = timeout ] || [ "$code" = dns ] || [ "$code" = landing ] || [ "$code" = relay ]; } && [ -z "$busy" ] || continue
+        case "$stamp" in ''|*[!0-9]*) continue ;; esac
+        [ "$stamp" -le "$now" ] && [ "$stamp" -ge "$((now-90))" ] || continue
+        [ "$generation" = "v7:$(cat "$STATE/$slot.pid"):$(cat "$STATE/$slot.health_port")" ] || continue
+        priority="+$slot"
+        break
+      done
+      # When a relay path recovers, move a bounded set of affected slots ahead.
+      follow=""
+      if [ -s "$STATE/relay-wait" ]; then
+        count=0
+        for n in $(cat "$STATE/relay-wait"); do
+          case "$n" in ''|*[!0-9]*) continue ;; esac
+          case " $* " in *" $n "*) follow="$follow +$n"; count=$((count+1));; esac
+          [ "$count" -lt 3 ] || break
+        done
+      fi
+      work="$(mktemp -d "$STATE/check.XXXXXX")" || exit 1
+      trap 'rm -f "$work"/*.bad "$work"/*.code; rmdir "$work"' EXIT
+      inspect_slot() {
+        slot="$1"
+        pid="$(cat "$STATE/$slot.pid")"
+        port="$(cat "$STATE/$slot.health_port")"
+        case "$pid" in ''|*[!0-9]*) return ;; esac
+        case "$port" in ''|*[!0-9]*) return ;; esac
+        cache=/var/run/passwall-smart-probe/health-$slot
+        mkdir -p /var/run/passwall-smart-probe
+        exec 7>"$cache.lock"
+        flock -n 7 || return
+        gen="v7:$pid:$port"
+        now="$(date +%s)"
+        if [ -s "$cache" ] && read -r stamp generation code busy <"$cache" &&
+           [ "$generation" = "$gen" ] && [ "$code" = 204 ] &&
+           [ "$stamp" -le "$now" ] && [ "$stamp" -ge "$((now-35))" ]; then return; fi
+        for attempt in 1 2; do
+          code="$(set -- watch; . /usr/libexec/passwall-smart/probe-budget || exit 75
+            /usr/libexec/passwall-smart/probe-detail "$slot" "$port")"
+          case "$code" in 204) break ;; confirming)
+            [ "$attempt" = 1 ] || return
+            echo "$(date +%s) $gen confirming" > "$cache.tmp" && mv "$cache.tmp" "$cache"
+            sleep 3 ;; 000|timeout|dns|landing|relay) [ "$attempt" = 2 ] || sleep 1 ;; *) return ;; esac
+        done
+        [ "$pid" = "$(cat "$STATE/$slot.pid")" ] || return
+        echo "$(date +%s) $gen $code" > "$cache.tmp" && mv "$cache.tmp" "$cache"
+        echo "$code" > "$work/$slot.code"
+        [ "$code" = 204 ] || echo "$slot:$pid" > "$work/$slot.bad"
+      }
+      batch=0
+      sampled=" "
+      for slot in $priority $follow $slots; do
+        # Leave time for a second attempt, and resume at the first untested slot.
+        [ "$(($(cut -d. -f1 /proc/uptime)-start))" -lt 40 ] || break
+        if [ "${slot#+}" != "$slot" ]; then
+          slot="${slot#+}"
+        else
+          pos=$(((pos+1)%total))
+          echo "$pos" > "$STATE/probe-pos"
+        fi
+        case "$slot" in ''|*[!0-9]*) continue ;; esac
+        case "$sampled" in *" $slot "*) continue ;; esac
+        sampled="$sampled$slot "
+        inspect_slot "$slot" &
+        batch=$((batch+1))
+        if [ "$batch" -ge 3 ]; then wait; batch=0; fi
+      done
+      wait
+      affected=""
+      recovered=false
+      for file in "$work"/*.code; do
+        [ -s "$file" ] || continue
+        id="${file##*/}"; id="${id%.code}"
+        case "$(cat "$file")" in
+          relay) affected="$affected $id";;
+          landing|204) if grep -q '^1:' "$STATE/$id.relay"; then recovered=true; fi ;;
+        esac
+      done
+      if [ "$recovered" = true ] && [ -s "$STATE/relay-wait" ]; then
+        for id in $(cat "$STATE/relay-wait"); do
+          case "$id" in ''|*[!0-9]*) continue ;; esac
+          [ -f "$work/$id.code" ] || affected="$affected $id"
+        done
+        logger -t tk-proxy "Relay path reachable; prioritizing affected slots"
+      elif [ -s "$STATE/relay-wait" ]; then
+        affected="$affected $(cat "$STATE/relay-wait")"
+      fi
+      echo "$affected" | awk '{for(i=1;i<=NF;i++)if(!seen[$i]++)print $i}' > "$STATE/relay-wait"
+      set -- "$work"/*.bad
+      if ! has_route || wan_confirmed_down; then
+        logger -t tk-proxy "Default route missing or WAN check failed; await WAN"
+        exit 0
+      fi
+      # If the common relay itself failed multiple independent checks,
+      # restarting individual workers cannot repair the upstream outage.
+      shared_down=0
+      if [ "$recovered" != true ] && [ "$(grep -l '^relay$' "$work"/*.code 2>/dev/null | wc -l)" -ge 2 ]; then
+        shared_down=1
+      fi
+      relay_bad=""
+      repair_now="$(cut -d. -f1 /proc/uptime)"
+      for file in "$work"/*.bad; do
+        [ -s "$file" ] || continue
+        pair="$(cat "$file")"
+        id="${pair%:*}"
+        marker="/var/run/passwall-smart-probe/fault-$id"
+        [ -s "$marker" ] && read -r key since seen failures reason < "$marker" || continue
+        case "$since:$seen" in *[!0-9:]*|:*|*:) continue ;; esac
+        [ "$key" = "${pair#*:}:$(cat "$STATE/$id.health_port")" ] &&
+          [ "${pair#*:}" = "$(cat "$STATE/$id.pid")" ] &&
+          [ "$failures" = 4 ] && [ "$((repair_now-since))" -ge 30 ] &&
+          [ "$((repair_now-seen))" -le 30 ] || continue
+        cool="$STATE/${pair%:*}.cool"
+        last=; delay=; signature=
+        if [ -s "$cool" ]; then read -r last delay signature <"$cool"; fi
+        fingerprint="$(sha256sum "$STATE/${pair%:*}.fingerprint" 2>/dev/null | cut -d' ' -f1)"
+        case "$delay" in 180|360|720|900) ;; *) delay=180;; esac
+        # After a first repair, give reproducible upstream failures time to recover.
+        case "$reason" in landing|relay) [ "$delay" -ge 600 ] || delay=600 ;; esac
+        if [ "$signature" = "$fingerprint" ]; then
+          case "$last" in ''|*[!0-9]*) ;; *) [ "$((repair_now-last))" -ge "$delay" ] || continue ;; esac
+        fi
+        case "$(cat "$STATE/${pair%:*}.relay")" in
+          1:*) [ "$shared_down" = 0 ] && relay_bad="$relay_bad $pair" ;;
+          *) bad="$bad $pair" ;;
+        esac
+      done
+      # Only one canary replacement per cycle on correlated relay failures.
+      # Other live cores keep their rules and can recover without a restart.
+      set -- $relay_bad
+      if [ "$#" -gt 0 ]; then bad="$bad $1"; fi
+      if [ -n "$bad" ]; then
+        if TK_RETRY_DUE=1 TK_REPAIR_SLOTS="$bad" "$APPLY" 8>&- >>"$LOG" 2>&1; then
+          for pair in $bad; do
+            cool="$STATE/${pair%:*}.cool"
+            fingerprint="$(sha256sum "$STATE/${pair%:*}.fingerprint" 2>/dev/null | cut -d' ' -f1)"
+            next=180
+            if [ -s "$cool" ] && read -r last delay signature <"$cool" && [ "$signature" = "$fingerprint" ]; then
+              case "$delay" in 180|360|720|900) if [ "$((repair_now-last))" -lt 1800 ]; then next=$((delay*2)); [ "$next" -le 900 ] || next=900; fi;; esac
+            fi
+            echo "$repair_now $next $fingerprint" > "$cool"
+            logger -t tk-proxy "Slot ${pair%:*} repeated probe failures for at least 30s; repair requested"
+          done
+        fi
+      fi
+    ) 8>"$STATE/probe.lock"
+  fi
+fi
+
+[ "$need_apply" = true ] || exit 0
+
+# Not yet applied: a boot or another apply may hold the lock, in which case this
+# exits without doing anything and the next minute tries again.
+"$APPLY" >>"$LOG" 2>&1 || exit 1
+# Only the lock owner publishes the snapshot it actually verified. A busy or
+# failed apply must never be recorded here as a successfully applied config.
+exit 0

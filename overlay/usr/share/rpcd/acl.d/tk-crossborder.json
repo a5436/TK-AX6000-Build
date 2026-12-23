@@ -1,0 +1,20 @@
+{
+  "tk-crossborder": {
+    "description": "TK跨境系统受限操作权限",
+    "read": {
+      "uci": [ "*" ],
+      "ubus": {
+        "session": [ "access", "get" ],
+        "system": [ "board", "info" ],
+        "network.interface": [ "dump" ],
+        "network.device": [ "status" ],
+        "network.wireless": [ "status" ],
+        "iwinfo": [ "assoclist", "devices", "info" ],
+        "hostapd.*": [ "get_clients" ]
+      }
+    },
+    "write": {
+      "uci": [ "passwall", "passwall_smart" ]
+    }
+  }
+}

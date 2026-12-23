@@ -1,0 +1,5 @@
+config relay 'relay'
+	option enabled '0'
+
+config upgrade 'upgrade'
+	option manifest ''

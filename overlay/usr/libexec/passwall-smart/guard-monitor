@@ -1,0 +1,15 @@
+#!/bin/sh
+# Poll only local rules. No node probes, proxy restarts or periodic flash writes.
+fault=0
+delay=5
+while sleep "$delay"; do
+  if /usr/libexec/passwall-smart/wifi-killswitch --maintain; then
+    [ "$fault" = 0 ] || logger -t tk-guard "Both protection layers verified"
+    fault=0
+    delay=5
+  else
+    [ "$fault" = 1 ] || logger -t tk-guard "Protection incomplete; check bindings and firewall"
+    fault=1
+    delay=1
+  fi
+done

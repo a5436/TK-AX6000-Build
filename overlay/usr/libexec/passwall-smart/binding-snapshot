@@ -1,0 +1,37 @@
+#!/bin/sh
+umask 077
+cfg=/etc/config/passwall_smart
+dir=/etc/tk-binding-recovery
+guard=/usr/libexec/passwall-smart/wifi-killswitch
+mkdir -p "$dir" || exit 1
+exec 7>/var/run/tk-binding-recovery.lock
+flock -n 7 || exit 1
+valid() {
+  [ "$(uci -q -c "$1" -P "$tmp" get passwall_smart.relay)" = relay ] &&
+  uci -q -c "$1" -P "$tmp" show passwall_smart >/dev/null
+}
+tmp="$(mktemp -d /tmp/tk-recovery.XXXXXX)" || exit 1
+trap 'rmdir "$tmp" 2>/dev/null || :' EXIT
+signature() {
+  sha256sum "$1" /etc/config/passwall /etc/tk-bound-reserve /etc/tk-bound-macs 2>/dev/null |
+    awk 'NF {print $1} END {if(NR!=4)exit 1}'
+}
+case "$1" in
+ save)
+   valid /etc/config && "$guard" --check || exit 1
+   sig="$(signature "$cfg")" || exit 1
+   if [ "$sig" = "$(cat "$dir/hash" 2>/dev/null)" ] && [ "$sig" = "$(signature "$dir/passwall_smart")" ]; then exit 0; fi
+   cp "$cfg" "$dir/new" && [ "$sig" = "$(signature "$dir/new")" ] &&
+     echo "$sig" > "$dir/hash.new" && mv "$dir/new" "$dir/passwall_smart" && mv "$dir/hash.new" "$dir/hash" ;;
+ restore)
+   valid /etc/config && exit 0
+   # A parseable deliberate reset must never resurrect deleted rows.
+   if [ -s "$cfg" ] && uci -q -P "$tmp" show passwall_smart >/dev/null; then exit 0; fi
+   valid "$dir" || exit 1
+   sig="$(signature "$dir/passwall_smart")" || exit 1
+   [ "$sig" = "$(cat "$dir/hash")" ] || exit 1
+   if [ -s "$cfg" ]; then cp "$cfg" "$dir/damaged" || exit 1; fi
+   cp "$dir/passwall_smart" "$cfg.restore" && mv "$cfg.restore" "$cfg" || exit 1
+   logger -t tk-guard "Restored verified binding configuration at boot" ;;
+ *) exit 1 ;;
+esac

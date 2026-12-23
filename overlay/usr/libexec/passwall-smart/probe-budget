@@ -1,0 +1,50 @@
+#!/bin/sh
+# Source in page, deploy and watchdog workers. Hold fd 6 through curl.
+pool=/var/run/passwall-smart-probe
+mkdir -p "$pool" || exit 75
+# Defer new dashboard/watchdog checks while a deployment needs the pool.
+if [ "$1" != deploy ] && [ -f /var/run/passwall-smart-incremental/pending ]; then
+  ( flock -n 5 ) 5>/var/run/passwall-smart-incremental/apply.flock || exit 75
+fi
+claim_probe() {
+  limit=8
+  pressure="$(awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {if(t>0 && a!="") print (a*10<t?1:(a*20>=t*3?0:2))}' /proc/meminfo)"
+  case "$pressure" in
+    1) touch "$pool/pressure";;
+    0) rm -f "$pool/pressure";;
+  esac
+  if [ "$1" = deploy ]; then
+    budget=/usr/libexec/passwall-smart/tk-deployment-budget
+    limit=""
+    if [ -x "$budget" ]; then
+      limit="$("$budget" 2>/dev/null)" || limit=""
+    fi
+    case "$limit" in
+      1|4|8|15) ;;
+      *)
+        read -r load rest </proc/loadavg
+        limit="$(awk -v l="$load" '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print (t>=1572864 && a>=786432 && l<2 ? 15 : 8)}' /proc/meminfo)"
+        ;;
+    esac
+  fi
+  if [ "$1" != deploy ]; then
+    limit="$(awk '/^MemAvailable:/ {print ($2<65536?2:($2<131072?4:8))}' /proc/meminfo)"
+    [ -n "$limit" ] || limit=4
+  fi
+  if [ -s "$pool/cpu-high" ]; then
+    if [ "$1" = deploy ]; then limit=4; else limit=2; fi
+  fi
+  [ ! -f "$pool/pressure" ] || limit=1
+  for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    [ "$n" -le "$limit" ] || break
+    exec 6>"$pool/worker-$n.lock"
+    flock -n 6 && return 0
+  done
+  return 1
+}
+tries=0
+until claim_probe "$1"; do
+  [ "$1" = deploy ] && [ "$tries" -lt 100 ] || exit 75
+  tries=$((tries+1))
+  sleep 1
+done

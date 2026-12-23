@@ -1,0 +1,31 @@
+<%+header%>
+<%
+-- This template is rendered straight from the controller, so the CSRF token is
+-- not in scope as a plain variable. Read it from the session like
+-- passwall_smart/simpleform.htm does, otherwise every import posts an empty
+-- token and LuCI rejects it with "表单令牌不匹配".
+local _, session_data = require("luci.dispatcher").is_authenticated({ methods = { "cookie:sysauth_https", "cookie:sysauth_http" } })
+local page_token = (session_data and session_data.token) or token or ""
+
+-- The import runs on the same namespace the pages live in. Posting it to the
+-- PassWall path would need the PassWall ACL group, which the customer account
+-- does not have: the import silently did nothing for it.
+local tk = false
+local f = io.open("/usr/lib/lua/luci/controller/tk_crossborder.lua", "r")
+if f then f:close(); tk = true end
+local import_action = url(tk and 'admin/phone/do/socks_import_run' or 'admin/services/passwall/smart_socks_import_run')
+%>
+<h2 name="content"><%:SOCKS 批量导入%></h2>
+<div class="cbi-map-descr">每行一个链接，支持 socks:// 、socks5:// 、http:// 、https:// 。格式：协议://IP:端口#名称，或协议://用户名:密码@IP:端口#名称，也支持旧格式的 Base64 用户名密码。若某个节点按 socks 导入后无法连接（xray 日志出现 unexpected server version: 72），说明它实际是 HTTP 代理，请改用 http:// 重新导入。</div>
+<form method="post" action="<%=import_action%>">
+  <input type="hidden" name="token" value="<%=pcdata(page_token)%>" />
+  <div class="cbi-section">
+    <label class="cbi-value-title" for="pw-smart-socks-links"><%:SOCKS 链接%></label>
+    <div class="cbi-value-field"><textarea id="pw-smart-socks-links" name="links" rows="12" wrap="off" style="width:100%" placeholder="socks://2.2.2.2:2333#美2&#10;socks://dXNlcjpwYXNz@1.1.1.1:2333#美1"></textarea></div>
+  </div>
+  <div class="cbi-page-actions"><input class="btn cbi-button cbi-button-save" type="submit" value="<%:导入 SOCKS 节点%>" /></div>
+</form>
+<% local r = luci.sys.exec("cat /tmp/passwall-smart-socks-import.result 2>/dev/null") or ""; if #r > 0 then %>
+<div class="cbi-section"><h3><%:结果%></h3><div class="cbi-section-descr"><%=r%></div></div>
+<% end %>
+<%+footer%>

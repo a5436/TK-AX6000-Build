@@ -1,0 +1,5 @@
+<%+cbi/valueheader%>
+<input type="text" class="cbi-input-text" spellcheck="false" autocomplete="off" list="tk-mac-hints"
+	<%=attr("name", cbid) .. attr("id", cbid) .. attr("value", self:cfgvalue(section) or self.default) .. attr("placeholder", self.placeholder)%>
+/>
+<%+cbi/valuefooter%>

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Use only the slot's private SOCKS listener. Never accept redirects or a login page.
+case "$1" in ''|*[!0-9]*) exit 1 ;; esac
+[ "$1" -gt 0 ] && [ "$1" -le 65535 ] || exit 1
+limit=4
+[ "${2:-}" = detail ] && limit=6
+[ "${2:-}" = deploy ] && limit=8
+timeout=0
+for url in https://www.gstatic.com/generate_204 https://cp.cloudflare.com/generate_204; do
+  code="$(curl -q -4 --max-time "$limit" --connect-timeout "$limit" --silent \
+    --noproxy '' --proxy "socks5h://127.0.0.1:$1" -o /dev/null -w '%{http_code}' "$url")" || { [ "$?" = 28 ] && timeout=1; continue; }
+  if [ "$code" = 204 ]; then echo 204; exit 0; fi
+done
+if [ "$timeout" = 1 ] && [ "${2:-}" = detail ]; then echo timeout; else echo 000; fi
+exit 1

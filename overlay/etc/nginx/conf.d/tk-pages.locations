@@ -1,0 +1,8 @@
+# Our own pages change with every update, and a browser that keeps an older copy
+# of one is not obviously out of date - an older 系统升级 page uploaded in larger
+# slices than this web server accepts, and all the operator saw was a parse
+# error. These files are never safe to reuse across versions.
+location ~ ^/luci-static/resources/view/tk/ {
+	expires -1;
+	add_header Cache-Control "no-cache, must-revalidate";
+}

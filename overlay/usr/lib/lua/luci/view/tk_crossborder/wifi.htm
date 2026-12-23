@@ -1,0 +1,206 @@
+<%+header%>
+<%
+-- The wireless overview in LuCI gets its device list from network.wireless
+-- status through the web ubus bridge, and in this build that call fails there
+-- (it works from a shell), so that page can never show a connected phone: the
+-- radios come out as "Generic unknown / 设备未激活" and the station table stays
+-- empty. Asking ubus from a shell here returns the same data as JSON, which is
+-- what this page renders instead - the operator sees the SSIDs and the phones
+-- that are actually connected.
+local sys = require "luci.sys"
+local jsonc = require "luci.jsonc"
+
+local function ubus_json(object, method, args)
+  local call = object .. " " .. method
+  if args then call = call .. " '" .. jsonc.stringify(args) .. "'" end
+  return jsonc.parse(sys.exec("ubus call " .. call .. " 2>/dev/null") or "") or {}
+end
+
+local devices = ubus_json("iwinfo", "devices").devices or {}
+local radios = {}
+for _, dev in ipairs(devices) do
+  if tostring(dev):match("^[%w%._%-]+$") then
+    local info = ubus_json("iwinfo", "info", { device = dev })
+    local stations = ubus_json("iwinfo", "assoclist", { device = dev }).results or {}
+    radios[#radios + 1] = { dev = dev, info = info, stations = stations }
+  end
+end
+
+local function band_of(info)
+  local frequency = tonumber(info.frequency) or 0
+  if frequency >= 5000 then return "5G" end
+  if frequency >= 2400 then return "2.4G" end
+  return info.hwmode or "—"
+end
+
+local function rate_of(station)
+  local thr = tonumber(station.thr)
+  if not thr or thr <= 0 then return "—" end
+  return string.format("%.0f Mbps", thr / 1000)
+end
+
+local function age_of(station)
+  local seconds = tonumber(station.connected_time)
+  if not seconds then return "" end
+  -- Lua 5.3+ refuses non-integers for %d, and these are divisions.
+  if seconds < 60 then return "已连接 " .. math.floor(seconds) .. " 秒" end
+  if seconds < 3600 then return "已连接 " .. math.floor(seconds / 60) .. " 分钟" end
+  return "已连接 " .. math.floor(seconds / 3600) .. " 小时"
+end
+%>
+<%
+-- The current 5G settings, so the form can be pre-filled. LuCI's own wireless
+-- page cannot be used by the operator account (its saves are denied), so this
+-- small form is where the WiFi name and password get changed.
+local uci_cursor = require("luci.model.uci").cursor()
+local wifi_section, wifi_ssid, wifi_encryption
+uci_cursor:foreach("wireless", "wifi-iface", function(iface)
+  if iface.mode == "ap" and iface.device == "radio1" then
+    wifi_section = iface[".name"]
+    wifi_ssid = iface.ssid
+    wifi_encryption = iface.encryption or "none"
+  end
+end)
+local page_token, page_user = "", ""
+do
+  local _, session_data = require("luci.dispatcher").is_authenticated({ methods = { "cookie:sysauth_https", "cookie:sysauth_http" } })
+  page_token = (session_data and session_data.token) or token or ""
+  local tk_controller = require("luci.controller.tk_crossborder")
+  page_user = (tk_controller and tk_controller.current_user and tk_controller.current_user()) or ""
+end
+local wifi_result = ""
+do
+  local f = io.open("/tmp/tk-wifi-result", "r")
+  if f then wifi_result = f:read("*a") or "" f:close() os.remove("/tmp/tk-wifi-result") end
+end
+local lan_result = ""
+do
+  local f = io.open("/tmp/tk-lan-result", "r")
+  if f then lan_result = f:read("*a") or "" f:close() os.remove("/tmp/tk-lan-result") end
+end
+local current_lan = ""
+do
+  -- uci hands a single value back as a string and several as a table; the address
+  -- is a list on modern OpenWrt, so both shapes turn up here.
+  local cursor = require("luci.model.uci").cursor()
+  local addr = cursor:get("network", "lan", "ipaddr")
+  if type(addr) == "table" then addr = addr[1] end
+  current_lan = tostring(addr or "")
+end
+%>
+<style>
+.tk-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:18px}.tk-link{display:block;background:#fff;border:1px solid #e5e9ef;border-radius:14px;padding:24px;color:#172033;text-decoration:none;box-shadow:0 5px 18px rgba(19,37,63,.06)}.tk-link:hover{border-color:#1677ff;color:#1677ff}.tk-link strong{display:block;font-size:19px;margin-bottom:7px}.tk-link span{color:#6b7480}
+.tk-wifi{margin-top:18px;background:#fff;border:1px solid #e5e9ef;border-radius:14px;box-shadow:0 5px 18px rgba(19,37,63,.06);overflow:hidden}
+.tk-wifi-head{display:flex;align-items:baseline;gap:12px;padding:16px 22px;border-bottom:1px solid #eef1f5}
+.tk-wifi-head h3{margin:0;font-size:17px;color:#172033}
+.tk-wifi-head a{margin-left:auto;font-size:13px;color:#1677ff;text-decoration:none}
+.tk-ap{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid #f4f6f9}
+.tk-ap b{font-size:15px;color:#172033}
+.tk-ap .band{font-size:12px;color:#fff;background:#1677ff;border-radius:6px;padding:2px 7px}
+.tk-ap .meta{color:#6b7480;font-size:13px}
+.tk-ap .count{margin-left:auto;font-size:13px;color:#172033;background:#f0f5ff;border-radius:8px;padding:3px 10px}
+.tk-sta{display:flex;align-items:center;gap:14px;padding:10px 22px 10px 44px;background:#fafbfd;font-size:13px;color:#3b4553;border-bottom:1px solid #f4f6f9}
+.tk-sta .mac{font-family:ui-monospace,Consolas,monospace}
+.tk-sta .sig{color:#0f9d58}
+.tk-sta .age{margin-left:auto;color:#8a93a0}
+.tk-wifi-empty{padding:18px 22px;color:#8a93a0;font-size:13px}
+.tk-form{padding:18px 22px;display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px;align-items:center}
+.tk-form label{color:#3b4553;font-size:14px}
+.tk-form input,.tk-form select{padding:8px 11px;border:1px solid #d7dde6;border-radius:9px;font-size:14px;max-width:420px;color-scheme:light;color:#172033!important;background-color:#fff!important}
+.tk-form select option{background:#fff;color:#172033}
+.tk-form .tk-actions{grid-column:2;display:flex;align-items:center;gap:14px}
+.tk-form button{background:#1677ff;color:#fff;border:0;border-radius:9px;padding:9px 22px;font-size:14px;cursor:pointer}
+.tk-form .hint{color:#8a93a0;font-size:12px}
+.tk-result{margin:0;padding:12px 22px;background:#f6fff8;border-top:1px solid #e6f6ea;color:#0f7b3f;font-size:13px}
+@media(max-width:800px){.tk-links{grid-template-columns:1fr}.tk-form{grid-template-columns:1fr}.tk-form .tk-actions{grid-column:1}}
+</style>
+<div class="tk-wifi-page">
+<h2>WiFi 网络</h2>
+
+<div class="tk-wifi">
+  <div class="tk-wifi-head"><h3>无线状态</h3><a href="<%=luci.dispatcher.build_url('admin','wifi')%>">刷新</a></div>
+  <% if #radios == 0 then %>
+    <div class="tk-wifi-empty">没有检测到无线接口。</div>
+  <% end %>
+  <% for _, radio in ipairs(radios) do
+       local info, stations = radio.info, radio.stations %>
+    <div class="tk-ap">
+      <span class="band"><%=band_of(info)%></span>
+      <b><%=info.ssid or radio.dev%></b>
+      <span class="meta">
+        <span class="tk-wifi-channel">信道 <%=info.channel or "—"%></span>
+        · <%=info.htmode or info.hwmode or ""%>
+        <% if info.txpower then %>· <%=info.txpower%> dBm<% end %>
+      </span>
+      <span class="count">已连接 <%=#stations%> 台</span>
+    </div>
+    <% if #stations == 0 then %>
+      <div class="tk-sta"><span class="age">当前没有设备连着这个信号</span></div>
+    <% end %>
+    <% for _, station in ipairs(stations) do %>
+      <div class="tk-sta">
+        <span class="mac"><%=station.mac%></span>
+        <span class="sig"><%=station.signal%> dBm</span>
+        <span><%=rate_of(station)%></span>
+        <span class="age"><%=age_of(station)%></span>
+      </div>
+    <% end %>
+  <% end %>
+</div>
+
+<div class="tk-config-grid">
+<div class="tk-wifi">
+  <div class="tk-wifi-head"><h3>WiFi 设置（5G）</h3></div>
+  <% if wifi_result ~= "" then %>
+    <div class="tk-result"><%=wifi_result%></div>
+  <% end %>
+  <% if not wifi_section then %>
+    <div class="tk-wifi-empty">没有找到 5G 的无线接口。</div>
+  <% else %>
+    <% local current_enc = (wifi_encryption == "psk2" or wifi_encryption == "psk")
+         and "psk2" or "none" %>
+    <form class="tk-form" method="post" action="<%=luci.dispatcher.build_url('admin','tk_wifi_save')%>">
+      <input type="hidden" name="token" value="<%=pcdata(page_token)%>" />
+      <label for="tk-ssid">名称</label>
+      <input id="tk-ssid" name="ssid" type="text" maxlength="32" value="<%=pcdata(wifi_ssid or "")%>" />
+      <label for="tk-enc">加密</label>
+      <select id="tk-enc" name="encryption">
+        <option value="none"<% if current_enc == "none" then %> selected<% end %>>无密码（开放网络）</option>
+        <option value="psk2"<% if current_enc == "psk2" then %> selected<% end %>>WPA2 密码</option>
+      </select>
+      <label for="tk-key">密码</label>
+      <input id="tk-key" name="key" type="text" maxlength="63" placeholder="选择 WPA2 时填 8-63 位" />
+      <div class="tk-actions">
+        <button type="submit">保存并重启无线</button>
+        <span class="hint">保存后无线会重启，已连接的设备需要重新连接。</span>
+      </div>
+    </form>
+  <% end %>
+</div>
+
+<div class="tk-wifi">
+  <div class="tk-wifi-head"><h3>后台地址（LAN）</h3></div>
+  <% if lan_result ~= "" then %>
+    <div class="tk-result"><%=lan_result%></div>
+  <% end %>
+  <form class="tk-form" method="post" action="<%=luci.dispatcher.build_url('admin','tk_lan_save')%>">
+    <input type="hidden" name="token" value="<%=pcdata(page_token)%>" />
+    <label for="tk-lan">LAN 地址</label>
+    <input id="tk-lan" name="address" type="text" maxlength="18" value="<%=pcdata(current_lan)%>" placeholder="例如 192.168.21.1" />
+    <div class="tk-actions">
+      <button type="submit">保存</button>
+      <span class="hint">保存后请用新地址打开后台；10.5.0.1 会一直保留为救援地址，改错也能进。</span>
+    </div>
+  </form>
+</div>
+</div>
+
+<div class="tk-links">
+ <a class="tk-link" href="<%=luci.dispatcher.build_url('admin','network','network')%>"><strong>接口管理</strong><span>管理 LAN、WAN 和上网连接</span></a>
+ <a class="tk-link" href="<%=luci.dispatcher.build_url('admin','status','wifihistory')%>"><strong>WiFi 客户端历史</strong><span>查看连接过的无线设备</span></a>
+ <% if page_user == "root" then %>
+   <a class="tk-link" href="<%=luci.dispatcher.build_url('admin','network','wireless')%>"><strong>高级无线设置</strong><span>信道、功率、国家码（仅 root 账号）</span></a>
+ <% end %>
+</div>
+</div>
+<%+footer%>

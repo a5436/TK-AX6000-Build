@@ -1,0 +1,42 @@
+#!/bin/sh
+echo "<ul>"
+if /usr/libexec/passwall-smart/wifi-killswitch --check >/dev/null 2>&1; then
+  echo "<li>✔ 防直连双层规则校验通过</li>"
+else
+  echo "<li>✘ 防直连保护不完整，请检查绑定和防火墙</li>"
+fi
+if nft list table inet passwall_smart_incremental >/dev/null 2>&1; then
+  echo "<li>✔ 手机代理转发规则已加载</li>"
+else
+  echo "<li>✘ 手机代理转发规则未加载</li>"
+fi
+count=0
+slot=0
+for section in $(uci -q show passwall_smart | sed -n 's/^passwall_smart\.\([^.=]*\)=binding$/\1/p'); do
+  count=$((count + 1))
+  node="$(uci -q get "passwall_smart.$section.node")"
+  found=false
+  for mac in "$(uci -q get "passwall_smart.$section.mac")" "$(uci -q get "passwall_smart.$section.mac2")"; do
+    [ -n "$mac" ] || continue
+    if ! echo "$mac" | grep -Eq '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'; then
+      echo "<li>✘ 第 $count 条绑定存在无效 MAC</li>"
+      continue
+    fi
+    found=true
+    slot=$((slot + 1))
+    type="$(uci -q get "passwall.$node.type")"
+    case "$type" in
+      Xray|Socks)
+        if /usr/libexec/passwall-smart/slot-health "$slot"; then
+          echo "<li>✔ 设备 $slot 的 Xray 核心及代理端口正常</li>"
+        else
+          echo "<li>✘ 设备 $slot 的代理未就绪，等待自动恢复</li>"
+        fi
+        ;;
+      *) echo "<li>⚠ 设备 $slot 未选择有效节点，保持防直连保护</li>" ;;
+    esac
+  done
+  [ "$found" = true ] || echo "<li>ℹ 第 $count 条绑定尚未填写有效 MAC</li>"
+done
+[ "$count" -gt 0 ] || echo "<li>ℹ 尚无手机节点绑定</li>"
+echo "</ul>"

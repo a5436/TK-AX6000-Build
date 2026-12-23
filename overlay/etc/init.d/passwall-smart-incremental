@@ -1,0 +1,138 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=99
+STOP=10
+
+MANAGER=/usr/libexec/passwall-smart/incremental-manager.lua
+KILLSWITCH=/usr/libexec/passwall-smart/wifi-killswitch
+APPLY=/usr/libexec/passwall-smart/incremental-apply
+
+# How many bindings can actually be proxied. A binding without a usable node
+# never gets a listener, and waiting for "one listener per binding" never
+# succeeds on a router that has none - that used to burn five minutes on every
+# boot and log a failure that was not one. A row also needs at least one full
+# MAC: a half-filled row (node saved, MAC still empty) is legal and deploys
+# nothing, so counting it would keep the boot retrying until its deadline.
+usable_bindings() {
+  local count=0 section node type mac_ok m
+  for section in $(uci -q show passwall_smart 2>/dev/null | sed -n 's/^passwall_smart\.\([^.=]*\)=binding$/\1/p'); do
+    node="$(uci -q get "passwall_smart.$section.node")"
+    [ -n "$node" ] || continue
+    type="$(uci -q get "passwall.$node.type")"
+    case "$type" in
+      Xray|Socks) ;;
+      *) continue ;;
+    esac
+    mac_ok=false
+    for m in "$(uci -q get "passwall_smart.$section.mac")" "$(uci -q get "passwall_smart.$section.mac2")"; do
+      case "$m" in
+        [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) mac_ok=true ;;
+      esac
+    done
+    [ "$mac_ok" = true ] || continue
+    count=$((count + 1))
+  done
+  echo "$count"
+}
+
+# Shared by boot and by a reload after the operator saves a page. It needs the
+# WAN up - every instance is health-checked through its own node - and nothing
+# else. Waiting for the native PassWall service and its ACL files, as this once
+# did, never succeeds on a router that only uses these pages: the service does
+# not run and the ACL directory stays empty, so the apply was skipped entirely
+# and every reboot left the bound phones blocked behind the kill switch with no
+# proxy to use.
+#
+# $1 deadline in seconds, $2 log file.
+apply_until_ready() {
+  local deadline=$(( $(date +%s) + ${1:-300} )) attempt=0 expected wanted result
+  wanted="$(usable_bindings)"
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    attempt=$((attempt + 1))
+    result=0
+    "$APPLY" >>"${2:-/tmp/passwall-smart-incremental-boot.log}" 2>&1 || result=$?
+    # Busy/failed attempts cannot borrow a previous invocation's ready log.
+    # A successful apply has already checked every manifest PID and listener.
+    if [ "$result" -eq 0 ] && nft list table inet passwall_smart_incremental >/dev/null 2>&1; then
+      # How many slots the engine deployed, and ready means every one of them is
+      # listening. A slot whose node is unreachable is skipped by the deploy
+      # rather than aborting it, so this is not "every binding that could be
+      # proxied" - that never becomes true and the boot would spin until its
+      # deadline. The count is read from the engine's own log, because the
+      # manager writes its summary into /tmp/passwall-smart-incremental-apply.log
+      # (incremental-apply redirects it there) and not into the log this caller
+      # was handed. The one case that has to keep retrying is a deploy that
+      # brought up nothing at all while there is something to bring up: that is
+      # the boot that runs before the WAN is there.
+      expected="$(sed -n 's/^apply ready for \([0-9][0-9]*\) bindings$/\1/p' /tmp/passwall-smart-incremental-apply.log | tail -1)"
+      if [ -n "$expected" ] && { [ "$expected" -gt 0 ] || [ "$wanted" -eq 0 ]; }; then
+        logger -t passwall-smart "incremental mode ready after $attempt attempt(s): $expected verified proxied binding(s)"
+        return 0
+      fi
+    fi
+    sleep 5
+  done
+  # Deliberately no release here. Dropping the block would let every bound
+  # device out over the router's own WAN until the deploy succeeds, which is the
+  # leak the fail-closed table exists to prevent; a device that cannot be
+  # proxied stays offline instead. The watchdog keeps retrying after this.
+  logger -t passwall-smart "incremental mode did not come up within ${1:-300}s; bound devices stay blocked"
+  return 1
+}
+
+# Remove factory shunts only on unprovisioned units.
+strip_factory_nodes() {
+  local sid t targets=""
+  for sid in $(uci -q show passwall 2>/dev/null | sed -n 's/^passwall\.\([^.=]*\)=nodes$/\1/p' | sort -t'[' -k2 -rn); do
+    [ "$(uci -q get "passwall.$sid.protocol")" = "_shunt" ] && targets="$targets $sid"
+  done
+  for sid in DirectGame ProxyGame AIGC Streaming Proxy Direct; do
+    [ "$(uci -q get "passwall.$sid" 2>/dev/null)" = "shunt_rules" ] && targets="$targets $sid"
+  done
+  [ -n "$targets" ] || return 0
+
+  # Renumbering anonymous UCI sections can change an existing binding or
+  # relay. Defer cosmetic factory cleanup whenever there are live references.
+  if uci -q show passwall_smart | grep -Eq "\.(node|preproxy_node)='[^']+'"; then
+    return 0
+  fi
+
+  local deletes=""
+  for t in $targets; do deletes="$deletes
+delete passwall.$t"; done
+  printf '%s\n' "$deletes
+commit passwall" | uci -q batch || return 0
+
+  return 0
+}
+
+start_service() {
+  /etc/init.d/tk-bound-guard running || /etc/init.d/tk-bound-guard start
+  lua /usr/libexec/passwall-smart/menu-integration.lua install >/dev/null 2>&1
+  strip_factory_nodes
+  # Arm the Wi-Fi-only fail-closed policy before the proxy exists, so a bound
+  # phone can never use the local WAN during boot.
+  "$KILLSWITCH" >/tmp/passwall-smart-wifi-killswitch.log 2>&1
+  "$KILLSWITCH" --check || logger -t tk-guard "Post-network guard verification pending; inspect guard status"
+  ( export TK_BOOT=1; apply_until_ready 300 /tmp/passwall-smart-incremental-boot.log ) 1000>&- </dev/null >/dev/null 2>&1 &
+}
+
+reload_service() {
+  # The operator saved a binding or a node and pressed 保存并应用. LuCI applies
+  # changes through rpcd, which writes the config and never runs the page's Lua
+  # callbacks, so without this trigger the binding would be stored and no proxy
+  # would ever be built for it.
+  "$KILLSWITCH" >/tmp/passwall-smart-wifi-killswitch.log 2>&1
+  ( /usr/libexec/passwall-smart/queue-apply ) 1000>&- </dev/null >/dev/null 2>&1 &
+}
+
+stop_service() {
+  lua "$MANAGER" rollback >/dev/null 2>&1
+  # Deliberately keep the Wi-Fi kill switch armed while PassWall is stopped.
+}
+
+service_triggers() {
+  procd_add_config_trigger "config.change" "passwall_smart" "/etc/init.d/passwall-smart-incremental reload"
+  procd_add_config_trigger "config.change" "passwall" "/etc/init.d/passwall-smart-incremental reload"
+}

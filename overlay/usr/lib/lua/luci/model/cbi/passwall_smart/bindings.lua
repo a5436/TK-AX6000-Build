@@ -1,0 +1,347 @@
+local api = require "luci.passwall.api"
+-- No page title and no description: the tab strip above already says which page
+-- this is, and the paragraph only pushed the table further down the screen.
+local m = Map("passwall_smart")
+local sys = require "luci.sys"
+local jsonc = require "luci.jsonc"
+local hints = {}
+local function add_hint(mac, label, replace)
+  mac = (mac or ""):upper()
+  if mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+    if replace or not hints[mac] then hints[mac] = label or "在线设备" end
+  end
+end
+-- Use boot-local observations only. The system-wide hints also include
+-- persistent reservations, which would bring old candidates back after reboot.
+local function read_runtime_lines(path, visit)
+  local file = io.open(path, "r")
+  if not file then return end
+  for line in file:lines() do visit(line) end
+  file:close()
+end
+read_runtime_lines("/tmp/dhcp.leases", function(line)
+  local _, mac, ip, host = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+  if mac then add_hint(mac, (host and host ~= "*" and host .. " · " or "") .. "IP " .. (ip or ""), true) end
+end)
+read_runtime_lines("/proc/net/arp", function(line)
+  local ip, mac, dev = line:match("^(%S+)%s+%S+%s+%S+%s+(%S+)%s+%S+%s+(%S+)")
+  if mac and dev == "br-lan" then add_hint(mac, "在线 · IP " .. ip) end
+end)
+for iface in sys.exec("ubus list 'hostapd.*' 2>/dev/null"):gmatch("[^\r\n]+") do
+  if iface:match("^hostapd%.[%w_.-]+$") then
+    local info = jsonc.parse(sys.exec("ubus call " .. iface .. " get_clients 2>/dev/null")) or {}
+    for mac in pairs(info.clients or {}) do add_hint(mac, "Wi-Fi 在线设备") end
+  end
+end
+m.uci:foreach("passwall_smart", "binding", function(binding)
+  local label = binding.name and binding.name ~= "" and ("已绑定 · " .. binding.name) or "已绑定设备"
+  add_hint(binding.mac, label)
+  add_hint(binding.mac2, label)
+end)
+local nodes, node_ids = {}, {}
+
+-- The remarks repeat (the same provider numbering appears on every server
+-- group), so a bare remark cannot tell two nodes apart in a dropdown - picking
+-- the wrong one of five identical entries sets the wrong exit. Every label
+-- carries the server address beside the remark, and ties are broken by section
+-- name so the list always comes up in the same order.
+local function node_label(s)
+  local remarks = s.remarks
+  if not remarks or remarks == "" then remarks = nil end
+  local where = nil
+  if s.address and s.address ~= "" then
+    where = tostring(s.address)
+    if s.port and tostring(s.port) ~= "" then where = where .. ":" .. tostring(s.port) end
+  end
+  if remarks and where then return remarks .. " · " .. where end
+  return remarks or where or s[".name"]
+end
+
+m.uci:foreach("passwall", "nodes", function(s)
+  node_ids[s[".name"]] = true
+  nodes[#nodes + 1] = { id = s[".name"], label = node_label(s) }
+end)
+-- Keep stale values representable. LuCI otherwise renders the deleted node ID
+-- as the literal word "missing" and refuses to save the row.
+m.uci:foreach("passwall_smart", "binding", function(b)
+  if b.node and b.node ~= "" and not node_ids[b.node] then
+    node_ids[b.node] = true
+    nodes[#nodes + 1] = { id = b.node, label = "节点已删除（该设备断网）" }
+  end
+end)
+table.sort(nodes, function(a, b)
+  if a.label ~= b.label then return a.label < b.label end
+  return a.id < b.id
+end)
+
+local relay = m:section(NamedSection, "relay", "relay", translate("统一前置中转"))
+relay.addremove = false
+local relay_enabled = relay:option(Flag, "enabled", translate("S5 保护模式"))
+relay_enabled.default = "0"
+local relay_node = relay:option(ListValue, "preproxy_node", translate("统一前置节点"))
+relay_node.rmempty = true
+relay_node:value("", translate("-- 未选择 --"))
+m.uci:foreach("passwall", "nodes", function(n)
+  -- The relay has to be a node we can dial directly, so the SOCKS/HTTP
+  -- upstreams imported for the devices are not offered here.
+  if n.passwall_smart ~= "1" and n.type and n.type ~= "Socks"
+     and n.protocol ~= "socks" and n.protocol ~= "http" then
+    relay_node:value(n[".name"], node_label(n))
+  end
+end)
+local automatic=relay:option(Flag,"auto_switch",translate("自动切换"))
+automatic.default="0"
+automatic.rmempty=true
+local original=m.uci:get("passwall_smart","relay","preproxy_node") or ""
+local enabled=m.uci:get("passwall_smart","relay","auto_switch")=="1"
+local field=relay:option(DummyValue,"_auto_info","")
+field.rawhtml=true
+function field.cfgvalue()
+  local text=""
+  if enabled then
+    local fs=require "nixio.fs"
+    local state=(fs.readfile("/var/run/tk-relay/status") or ""):match("^(%w+)")
+    local last,stamp=(fs.readfile("/var/run/tk-relay/last") or ""):match("^([%w_]+) (%d%d:%d%d)")
+    local labels={watching="监测中",waiting="故障确认中",checking="正在验证链路",cooling="切换冷却中",
+        none="暂无通过验证的备用中转",unknown="检测待确认",applying="切换应用中",deferred="等待应用",off="待启动"}
+    text=labels[state] or "待检测"
+    if last==original and stamp then text=text.." · 自动切换 "..stamp end
+  end
+  local id=original:match("^[%w_]+$") or ""
+  return '<input type="hidden" name="tk_relay_original" value="'..id..'"><span style="color:#67dce3">'..text..'</span>'
+end
+local write_relay=relay_node.write
+function relay_node.write(self,section,value)
+  local before=m:formvalue("tk_relay_original")
+  if before and value==before and before~=original then return end
+  return write_relay(self,section,value)
+end
+local apply_queued = false
+local function queue_apply()
+  if apply_queued then return end
+  apply_queued = true
+  api.sys.call("( /usr/libexec/passwall-smart/queue-apply ) >/tmp/passwall-smart-incremental-ui.log 2>&1 &")
+end
+
+-- The Guard page is no longer in the menu, so this is the only place that tells
+-- the operator a bound device is offline on purpose (no usable node) rather
+-- than because the proxy is broken.
+--
+-- SimpleSection, not NamedSection: the card is computed from live state, and a
+-- NamedSection only renders when a uci section of that name exists - with none,
+-- the card silently did not appear at all, so the operator never saw the
+-- blocked-device warning this card exists for. A SimpleSection renders from its
+-- own content and needs nothing from uci.
+local status = m:section(SimpleSection)
+local status_view = status:option(DummyValue, "_state", "")
+status_view.rawhtml = true
+status_view.cfgvalue = function()
+  local function build()
+    local total, blocked, nomac = 0, {}, 0
+    local function full_mac(x)
+      return type(x) == "string" and x:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") ~= nil
+    end
+    m.uci:foreach("passwall_smart", "binding", function(b)
+      total = total + 1
+      -- A row without any full MAC manages nothing (the engine skips it), so it
+      -- is neither "blocked" nor deployed: it gets its own note, because a row
+      -- that silently does nothing is exactly the confusion worth naming.
+      if not (full_mac(b.mac) or full_mac(b.mac2)) then
+        nomac = nomac + 1
+        return
+      end
+      local usable = false
+      if b.node and b.node ~= "" then
+        local node = m.uci:get_all("passwall", b.node)
+        usable = node ~= nil and (node.type == "Xray" or node.type == "Socks")
+      end
+      if not usable then
+        local label = (b.name and b.name ~= "" and b.name) or b.mac or b[".name"] or "?"
+        blocked[#blocked + 1] = require("luci.xml").pcdata(label)
+      end
+    end)
+    local out = {}
+    out[#out + 1] = string.format("共 %d 条绑定。", total)
+    out[#out + 1] = '<span id="tk-guard-summary" role="status">正在校验防直连…</span>'
+    if nomac > 0 then
+      out[#out + 1] = string.format("<br /><span style=\"color:#b47a33\">有 %d 行还没填完整的 MAC，暂不生效。</span>", nomac)
+    end
+    if #blocked > 0 then
+      out[#out + 1] = "<br /><span style=\"color:#b43333\">未选择有效节点，被断网保护："
+        .. table.concat(blocked, "、") .. "</span>"
+    end
+    return "<span id=\"tk-binding-summary\" class=\"tk-binding-summary\">" .. table.concat(out) .. "</span>"
+  end
+  local ok, html = pcall(build)
+  return ok and html or ""
+end
+
+-- A dropdown in the first row opens upwards and used to be clipped by the
+-- table's scroll container; this section only carries the CSS that fixes it.
+local dropdowns = m:section(SimpleSection)
+dropdowns.template = "passwall_smart/dropdown_fix"
+
+-- The searchable dropdown for the MAC fields: a panel with the search entry at
+-- the top (which doubles as the custom-value input, so an address that is not
+-- in the pool is still one Enter away) and the filtered candidates below. The
+-- panel reads the shared datalist below, which also stays as the no-script
+-- fallback: if the script cannot run, the browser's own filtering takes over.
+local macfilter = m:section(SimpleSection)
+macfilter.template = "passwall_smart/mac_filter"
+
+-- The candidate MAC pool for both MAC fields, rendered once as a native
+-- <datalist>: the browser then filters it while the operator types, so two hex
+-- characters (front, back, or anywhere) narrow dozens of devices down to the
+-- one being looked for. The old widget put every device in one unfiltered
+-- dropdown, which was unreadable at 40+ devices, and the stack does not run
+-- template scripts, so the filter has to be plain HTML. The labels come from
+-- DHCP leases, ARP and hostapd and can contain anything, so they are escaped.
+local hint_list = {}
+for address, label in pairs(hints) do hint_list[#hint_list + 1] = { mac = address, label = label } end
+table.sort(hint_list, function(a, b) return a.mac < b.mac end)
+local macpool = m:section(SimpleSection)
+local macpool_html = macpool:option(DummyValue, "_mac_pool", "")
+macpool_html.rawhtml = true
+macpool_html.cfgvalue = function()
+  local xml = require("luci.xml")
+  local out = { '<datalist id="tk-mac-hints">' }
+  for _, item in ipairs(hint_list) do
+    out[#out + 1] = string.format('<option value="%s">%s</option>', item.mac, xml.pcdata(item.label or ""))
+  end
+  out[#out + 1] = "</datalist>"
+  return table.concat(out)
+end
+
+local s = m:section(TypedSection, "binding", translate("设备列表"))
+s.anonymous, s.addremove, s.sortable, s.template = true, true, true, "cbi/tblsection"
+local name = s:option(Value, "name", translate("名称"))
+name.rmempty, name.placeholder = true, translate("例如：手机1（可选）")
+-- A MAC may be left empty: a half-filled row is a normal way to prepare a
+-- binding before the phone shows up, and the engine skips rows without a full
+-- MAC anyway - but the CBI default of "required" made saving such a row fail
+-- with a bare English "missing", which reads as a malfunction. The datatype
+-- check is dropped for the same reason (its failure prints a bare "invalid");
+-- the shell adds a friendly Chinese guard on submit instead, and the engine's
+-- own MAC check is the real gate.
+local mac = s:option(Value, "mac", translate("MAC地址"))
+mac.rmempty, mac.datatype = true, false
+mac.placeholder = translate("点开可选设备；留空则本行暂不生效")
+mac.template = "passwall_smart/mac_input"
+-- A row may name one or two devices. They share its node but are otherwise
+-- independent, so filling either field alone is a complete binding.
+local mac2 = s:option(Value, "mac2", translate("MAC地址 2"))
+mac2.rmempty, mac2.datatype = true, false
+mac2.template = "passwall_smart/mac_input"
+mac2.placeholder = translate("可留空")
+local node = s:option(ListValue, "node", translate("节点"))
+node.rmempty = true
+node:value("", translate("-- 未选择（该设备断网） --"))
+for _, item in ipairs(nodes) do node:value(item.id, item.label) end
+local function validate_selection(self,value,section)
+  if not value or value=="" or m.uci:get("passwall_smart",section,self.option)==value then return value end
+  local n=m.uci:get_all("passwall",value)
+  if not n then return nil,"节点不存在，请重新选择" end
+  local proto=n.type=="Socks" and "socks" or n.protocol
+  if not proto or proto=="" then return nil,"节点缺少协议" end
+  if proto:sub(1,1)~="_" then
+    if not n.address or n.address=="" or n.address:find("[%s/%c]") then return nil,"节点地址无效" end
+    local port=tonumber(n.port)
+    if not port or port<1 or port>65535 or port%1~=0 then return nil,"节点端口应为 1–65535" end
+    if (proto=="vless" or proto=="vmess") and (not n.uuid or n.uuid=="") then return nil,"节点缺少用户 ID" end
+    if proto=="trojan" and (not n.password or n.password=="") then return nil,"节点缺少密码" end
+  end
+  return value
+end
+node.validate=validate_selection
+relay_node.validate=validate_selection
+local row_save = s:option(Button, "_save_row", translate("操作"))
+row_save.inputtitle, row_save.inputstyle = translate("保存并应用"), "apply"
+function row_save.write() end
+-- A row button posts the CBI form. Restrict parsing to its row so that
+-- edits elsewhere in the form, including the relay, are not saved with it.
+local selected_row
+local removed = {}
+local function remember(old)
+  if type(old)=="string" and old:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+    removed[old:lower()] = true
+  end
+end
+-- Remember actual removals. A missing form field, sorting rows, or
+-- modifying only a relay must never be treated as a request to unbind.
+function s.remove(self,section)
+  local a,b = m.uci:get("passwall_smart",section,"mac"),m.uci:get("passwall_smart",section,"mac2")
+  local result = TypedSection.remove(self,section)
+  if result or not m.uci:get("passwall_smart",section) then remember(a);remember(b) end
+  return result
+end
+local batch_remove = {}
+function m.on_parse(self)
+  for _, section in ipairs(s:cfgsections()) do
+    if self:formvalue(row_save:cbid(section)) then
+      selected_row = section
+      self.flow.autoapply = true
+      break
+    end
+  end
+  if not selected_row then
+    for _,section in ipairs(s:cfgsections()) do
+      local entry = self:formvalue("tk_delete_"..section)
+      if entry then
+        local a=self.uci:get("passwall_smart",section,"mac") or ""
+        local b=self.uci:get("passwall_smart",section,"mac2") or ""
+        if entry=="|" or entry~=a.."|"..b then error("Binding changed, reload first") end
+        batch_remove[#batch_remove+1]=section
+      end
+    end
+  end
+  for _,section in ipairs(s:cfgsections()) do
+    if not selected_row or section == selected_row then
+      for _,field in ipairs({mac,mac2}) do
+        local old = self.uci:get("passwall_smart",section,field.option)
+        local new = self:formvalue(field:cbid(section))
+        if old and type(new)=="string" and new:lower()~=old:lower() and
+           (new=="" or new:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$")) then
+          remember(old)
+        end
+      end
+    end
+  end
+end
+function m.on_before_save(self)
+  for _,section in ipairs(batch_remove) do s:remove(section) end
+  if not next(removed) then return end
+  local fs = require "nixio.fs"
+  local id = (fs.readfile("/proc/sys/kernel/random/uuid") or ""):match("^[%x%-]+")
+  local stamp = (fs.readfile("/proc/uptime") or ""):match("^%d+")
+  if not id or not stamp then return end
+  local dir = "/var/run/tk-guard/edit-"
+  local previous = self.uci:get("passwall_smart","relay","tk_guard_edit")
+  if type(previous)=="string" and previous:match("^[%x%-]+$") then
+    local t,body = (fs.readfile(dir..previous) or ""):match("^(%d+)\n(.*)$")
+    if t and tonumber(stamp)-tonumber(t)<1800 then
+      for addr in body:gmatch("%S+") do remember(addr) end
+    end
+  end
+  local lines = {stamp}
+  for addr in pairs(removed) do lines[#lines+1] = addr end
+  if fs.writefile(dir..id,table.concat(lines,"\n").."\n") then
+    self.uci:set("passwall_smart","relay","tk_guard_edit",id)
+  end
+end
+function relay.parse(self, ...)
+  if not selected_row then return NamedSection.parse(self, ...) end
+end
+function s.parse(self, ...)
+  if not selected_row then return TypedSection.parse(self, ...) end
+  local cfgsections, addremove, sortable = self.cfgsections, self.addremove, self.sortable
+  self.cfgsections = function() return { selected_row } end
+  self.addremove, self.sortable = false, false
+  TypedSection.parse(self, ...)
+  self.cfgsections, self.addremove, self.sortable = cfgsections, addremove, sortable
+end
+function m.on_after_commit(self)
+  local api = require "luci.passwall.api"
+  api.sys.call("/usr/libexec/passwall-smart/wifi-killswitch >/tmp/passwall-smart-wifi-killswitch.log 2>&1")
+end
+function m.on_before_apply(self) queue_apply() end
+return m

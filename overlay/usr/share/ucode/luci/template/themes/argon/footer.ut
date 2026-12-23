@@ -1,0 +1,972 @@
+{#
+	Argon is a clean HTML5 theme for LuCI. It is based on luci-theme-material Argon Template
+
+	luci-theme-argon
+	Copyright 2020 Jerrykuku <jerrykuku@qq.com>
+
+	Have a bug? Please create an issue here on GitHub!
+	https://github.com/jerrykuku/luci-theme-argon/issues
+
+	luci-theme-material:
+	Copyright 2015 Lutty Yang <lutty@wcan.in>
+
+	Agron Theme
+	https://demos.creative-tim.com/argon-dashboard/index.html
+
+	Licensed to the public under the Apache License 2.0
+-#}
+
+		</div>
+		<footer class="mobile-hide" style="text-wrap: auto">
+			<div class="footer-content" style="display: flex; flex-wrap: wrap; gap: 0.5em; justify-content: end;">
+
+				<ul class="breadcrumb pull-right" id="modemenu" style="display:none"></ul>
+			</div>
+		</footer>
+	</div>
+</div>
+<link rel="stylesheet" href="/luci-static/resources/tk-ui.css?v=16">
+<script type="text/javascript">
+	// The theme prints the distribution version here and the hostname as the
+	// brand. Neither is product copy: the version means nothing to an operator
+	// and the hostname is a machine name, so the brand is set to the product
+	// name instead. Done from the footer, which is the last thing rendered, so
+	// this stays independent of the theme's header template.
+	document.querySelectorAll('a.brand').forEach(function (a) { a.textContent = '跨境系统'; });
+</script>
+<script>
+	// thanks for Jo-Philipp Wich <jow@openwrt.org>
+	var luciLocation = {{ ctx.path }};
+	var winHeight = window.innerHeight;
+	window.addEventListener('resize', function () {
+		var winWidth = window.innerWidth;
+		if(winWidth < 600){
+			var newHeight = window.innerHeight;
+			var keyboradHeight = newHeight - winHeight;
+			var ftcElement = document.querySelector(".ftc");
+			if (ftcElement) {
+				ftcElement.style.bottom = (keyboradHeight + 30) + "px";
+			}
+		}
+	});
+</script>
+<script type="text/javascript">L.require('menu-argon')</script>
+<script type="text/javascript">
+	// Searchable dropdown for the MAC fields of the binding page (and anything
+	// else that opts in with list="tk-mac-hints"). This lives in the shell on
+	// purpose: page content is injected client-side and scripts inside injected
+	// HTML never run, so a script in the page itself would stay dead. The shell
+	// runs once, the handler is delegated, and it takes over the fields when
+	// they first receive focus - the native datalist stays as the no-script
+	// fallback until then. The search entry sits at the top of the panel and
+	// doubles as the custom-value input, so an address that is not in the pool
+	// is still one Enter away.
+	if (!window.tkMacFilter) {
+		window.tkMacFilter = (function () {
+			'use strict';
+			var DATA_ID = 'tk-mac-hints', PANEL_ID = 'tk-mac-panel';
+			var panel = null, search = null, listEl = null;
+			var active = null, rows = [], cursor = -1, closeTimer = null, justPicked = null;
+
+			function ensurePanel() {
+				panel = document.getElementById(PANEL_ID);
+				if (!panel) return false;
+				// Escape positioned / transformed table ancestors; clamp to the visible viewport.
+				if (panel.parentElement !== document.body) document.body.appendChild(panel);
+				search = panel.querySelector('input');
+				listEl = panel.querySelector('ul');
+				return !!(search && listEl);
+			}
+
+			function options() {
+				var dl = document.getElementById(DATA_ID), out = [];
+				if (dl) for (var i = 0; i < dl.options.length; i++) {
+					out.push({ v: dl.options[i].value, l: dl.options[i].label || '' });
+				}
+				return out;
+			}
+
+			function render() {
+				var q = search.value.trim().toLowerCase(), all = options(), exact = false;
+				rows = [];
+				listEl.innerHTML = '';
+				if (q) {
+					var custom = document.createElement('li');
+					custom.className = 'custom';
+					custom.textContent = '使用输入的值：' + search.value.trim();
+					custom.dataset.value = search.value.trim();
+					listEl.appendChild(custom);
+					rows.push(custom);
+				}
+				for (var i = 0; i < all.length; i++) {
+					if (q && all[i].v.toLowerCase().indexOf(q) < 0 && all[i].l.toLowerCase().indexOf(q) < 0) continue;
+					if (q && all[i].v.toLowerCase() === q) exact = true;
+					var li = document.createElement('li');
+					li.textContent = all[i].v;
+					if (all[i].l) {
+						var sm = document.createElement('small');
+						sm.textContent = all[i].l;
+						li.appendChild(sm);
+					}
+					li.dataset.value = all[i].v;
+					listEl.appendChild(li);
+					rows.push(li);
+				}
+				if (exact && rows.length && rows[0].className === 'custom') {
+					listEl.removeChild(rows[0]);
+					rows.shift();
+				}
+				// Filtering is not editing the saved field. Offer an explicit empty
+				// value above candidates so it stays visible on long device lists.
+				var hasClear = !!(active && active.value);
+				if (hasClear) {
+					var clear = document.createElement('li');
+					clear.className = 'custom';
+					clear.textContent = '清空此 MAC（保存后生效）';
+					clear.dataset.value = '';
+					listEl.insertBefore(clear, listEl.firstChild);
+					rows.unshift(clear);
+				}
+				// Enter keeps choosing a candidate/custom value, not clearing by accident.
+				cursor = hasClear ? (rows.length > 1 ? 1 : -1) : (rows.length ? 0 : -1);
+				mark();
+				place();
+			}
+
+			function mark() {
+				for (var i = 0; i < rows.length; i++) rows[i].classList.toggle('active', i === cursor);
+				if (rows[cursor]) {
+					var item = rows[cursor], top = item.offsetTop - listEl.offsetTop;
+					if (top < listEl.scrollTop) listEl.scrollTop = top;
+					else if (top + item.offsetHeight > listEl.scrollTop + listEl.clientHeight)
+						listEl.scrollTop = top + item.offsetHeight - listEl.clientHeight;
+				}
+			}
+
+			function place() {
+				if (!active || !panel) return;
+				if (!active.isConnected) { close(); return; }
+				panel.style.display = 'block';
+				var r = active.getBoundingClientRect();
+				var vv = window.visualViewport;
+				var vx = vv ? vv.offsetLeft : 0, vy = vv ? vv.offsetTop : 0;
+				var vw = vv ? vv.width : document.documentElement.clientWidth;
+				var vh = vv ? vv.height : window.innerHeight;
+				var width = Math.min(Math.max(r.width, 300), vw - 16);
+				panel.style.width = width + 'px';
+				panel.style.left = Math.max(vx + 8, Math.min(r.left, vx + vw - width - 8)) + 'px';
+				var below = vy + vh - r.bottom - 12, above = r.top - vy - 12;
+				var up = below < 150 && above > below;
+				var space = Math.max(0, Math.min(vh - 16, up ? above : below));
+				// Search remains visible; only candidates scroll, even with the phone keyboard open.
+				listEl.style.maxHeight = Math.max(0, Math.min(230, space - search.offsetHeight - 22)) + 'px';
+				var top = up ? r.top - panel.offsetHeight - 4 : r.bottom + 4;
+				panel.style.top = Math.max(vy + 8, Math.min(top, vy + vh - panel.offsetHeight - 8)) + 'px';
+			}
+
+			function openFor(input) {
+				if (!ensurePanel()) return;
+				active = input;
+				// the custom panel takes over this field; the native popup stays
+				// as the fallback for every field the panel has not opened for yet
+				if (input.hasAttribute('list')) input.removeAttribute('list');
+				input.dataset.tkMac = '1';
+				search.value = '';
+				render();
+				search.focus();
+			}
+
+			function close() {
+				if (panel) panel.style.display = 'none';
+				active = null;
+			}
+
+			function pick(v) {
+				if (!active) return;
+				var input = active;
+				// the focus() below would re-trigger our own focusin handler and
+				// pop the panel right back open - skip that one event
+				justPicked = input;
+				close();
+				input.value = v;
+				try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+				try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+				input.focus();
+			}
+
+			function macTarget(el) {
+				if (!el || el.tagName !== 'INPUT') return false;
+				// the field that just received a pick skips its own focus event
+				// once, so the panel stays closed after choosing
+				if (el === justPicked) { justPicked = null; return false; }
+				return el.getAttribute('list') === DATA_ID || el.dataset.tkMac === '1';
+			}
+
+			document.addEventListener('focusin', function (e) {
+				if (macTarget(e.target)) {
+					clearTimeout(closeTimer);
+					openFor(e.target);
+				}
+			});
+			// click as the second trigger: focus() on an already-focused field
+			// fires no focusin, but the operator clicking a field again expects
+			// the candidates like the native dropdown arrow
+			document.addEventListener('click', function (e) {
+				if (macTarget(e.target)) {
+					clearTimeout(closeTimer);
+					openFor(e.target);
+				}
+			});
+			document.addEventListener('focusout', function (e) {
+				if (active && e.target === active) {
+					closeTimer = setTimeout(function () {
+						if (!panel.contains(document.activeElement) && document.activeElement !== active) close();
+					}, 160);
+				}
+			});
+			document.addEventListener('mousedown', function (e) {
+				if (!panel || panel.style.display === 'none') return;
+				if (panel.contains(e.target)) {
+						// Let the search focus and touch scrolling behave normally.
+				} else if (e.target !== active) {
+					// clicking anywhere outside (including non-focusable spots,
+					// where no focusout would ever fire) dismisses the panel
+					close();
+				}
+			});
+			document.addEventListener('click', function (e) {
+				var li = e.target.closest ? e.target.closest('#tk-mac-panel li') : null;
+				if (li && active && li.hasAttribute('data-value')) { e.preventDefault(); pick(li.dataset.value); }
+			});
+			// every keystroke in the search box re-filters the list
+			document.addEventListener('input', function (e) {
+				if (search && e.target === search) render();
+			});
+			// A half-typed MAC must not sail through the save only to fail on the
+			// server with a bare English "invalid": check the MAC fields and say
+			// it in the operator's language instead. Empty fields are fine - a
+			// row without a MAC simply does not take effect yet. The save path in
+			// this build sends its request from a click handler, so the click is
+			// what gets intercepted (capture phase, before the save handler can
+			// see it); the submit handler below stays as a backstop for the
+			// native-submit path.
+			function badMacField() {
+				var fields = document.querySelectorAll('input[data-tk-mac], input[list="tk-mac-hints"]');
+				for (var i = 0; i < fields.length; i++) {
+					var v = (fields[i].value || '').replace(/^\s+|\s+$/g, '');
+					if (v && !/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(v)) {
+						return { field: fields[i], value: v };
+					}
+				}
+				return null;
+			}
+			function warnBadMac(bad) {
+				window.alert('MAC 没填完整：' + bad.value +
+					'\n\n请填完整（例如 AA:BB:CC:DD:EE:FF），或清空这一格后再保存。');
+				bad.field.focus();
+			}
+			document.addEventListener('click', function (e) {
+				var t = e.target;
+				var btn = t && t.closest ? t.closest('button, input[type=submit]') : null;
+				if (!btn) return;
+				var label = btn.textContent || btn.value || '';
+				if (label.indexOf('保存') < 0) return;
+				var bad = badMacField();
+				if (!bad) return;
+				e.preventDefault();
+				e.stopPropagation();
+				if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+				warnBadMac(bad);
+			}, true);
+			document.addEventListener('submit', function (e) {
+				var form = e.target;
+				if (!form || typeof form.querySelectorAll !== 'function') return;
+				if (!form.querySelectorAll('input[data-tk-mac], input[list="tk-mac-hints"]').length) return;
+				var bad = badMacField();
+				if (!bad) return;
+				e.preventDefault();
+				e.stopPropagation();
+				warnBadMac(bad);
+			}, true);
+			document.addEventListener('keydown', function (e) {
+				if (!active || !panel || panel.style.display === 'none') return;
+				if (e.target !== search) return;
+				if (e.key === 'ArrowDown') { e.preventDefault(); if (cursor < rows.length - 1) { cursor++; mark(); } }
+				else if (e.key === 'ArrowUp') { e.preventDefault(); if (cursor > 0) { cursor--; mark(); } }
+				else if (e.key === 'Enter') { e.preventDefault(); if (cursor >= 0 && rows[cursor]) pick(rows[cursor].dataset.value); }
+				else if (e.key === 'Escape') { e.preventDefault(); var input = active; justPicked = input; close(); if (input) input.focus(); }
+			});
+			window.addEventListener('scroll', function () { if (active) place(); }, true);
+			window.addEventListener('resize', function () { if (active) place(); });
+			if (window.visualViewport) {
+				window.visualViewport.addEventListener('resize', function () { if (active) place(); });
+				window.visualViewport.addEventListener('scroll', function () { if (active) place(); });
+			}
+			return true;
+		})();
+	}
+</script>
+<script type="text/javascript">
+// UI-only search: never filters submitted rows or changes binding values.
+if (!window.tkBindingSearch) {
+	window.tkBindingSearch = true;
+	(function () {
+		function watchStatus(section) {
+			var guardTimer, guardBox = section.querySelector('#tk-guard-summary');
+			function locateGuard(mac) {
+				var key = String(mac).replace(/:/g,'').toUpperCase();
+				var target = lamps.find(function(item) {
+					return key && item.field.value.replace(/:/g,'').toUpperCase() === key;
+				});
+				if (!target) return;
+				target.field.scrollIntoView({block:'center',behavior:'smooth'});
+				target.field.animate([{outline:'3px solid #ffd471'}, {outline:'3px solid transparent'}],{duration:2100});
+			}
+			function showGuard(g) {
+                document.dispatchEvent(new CustomEvent('tk-binding-guard',{detail:g||null}));
+				if (!guardBox) return;
+				var details = g && Array.isArray(g.details) ? g.details : [];
+				clearTimeout(guardTimer);
+				if (g) guardTimer = setTimeout(function(){ if (section.isConnected) showGuard(null); },12000);
+				var bad = !g || g.error || g.failed;
+				var stale = !g || g.error==='stale';
+				var text = stale ? (g&&g.booting?'启动校验中':'状态待确认') : bad ? '保护异常'+(g.failed?' · '+g.failed+' 台':'') :
+					g.pending ? '正在校验 · '+g.pending+' 台' : latest.length ? '全部已保护' : '无绑定';
+				if (g && g.message) text += ' · '+g.message;
+				var key = JSON.stringify([text,details]);
+				if (guardBox._last === key) return;
+				guardBox._last = key;
+				guardBox.style.color = stale ? '#ffda80' : bad ? '#ffabb4' : g.pending ? '#ffda80' : '#83eac1';
+				guardBox.textContent = '';
+				if (!details.length) { guardBox.textContent = text; return; }
+				var button = document.createElement('button'), index = 0;
+				button.type = 'button';
+				button.style.cssText = 'color:inherit;background:transparent;border:none;font:inherit;padding:0;cursor:pointer;box-shadow:none;height:auto';
+				button.textContent = text+' · 定位';
+				button.addEventListener('click',function(){
+					var item = details[index++ % details.length];
+					button.textContent = text+' · '+item.mac+' · '+item.message+(details.length>1?' · 下一台':'');
+					locateGuard(item.mac);
+				});
+				guardBox.appendChild(button);
+			}
+			var latest = [];
+			var relay = null;
+			var relaySection = document.getElementById('cbi-passwall_smart-relay');
+			var relayRow = document.getElementById('cbi-passwall_smart-relay-preproxy_node');
+			var relayField = relayRow && relayRow.querySelector('.cbi-value-field');
+			var relayStatus = null;
+			var relayLabel = null;
+			if (relayField) {
+				relayStatus = document.createElement('span');
+				relayStatus.className = 'tk-relay-status';
+				relayStatus.setAttribute('role', 'status');
+				relayStatus.title = '检测中';
+				relayLabel = document.createElement('span');
+				relayLabel.className = 'tk-relay-status-label';
+				relayLabel.textContent = relayStatus.title;
+				relayStatus.appendChild(relayLabel);
+				relayField.appendChild(relayStatus);
+			}
+			var lamps = Array.from(section.querySelectorAll('input[name$=".mac"], input[name$=".mac2"]')).map(function (field) {
+				var row = field.closest('tr');
+				var group = document.createElement('span');
+				group.className = 'tk-binding-mac-status';
+				var lamp = document.createElement('span');
+				lamp.className = 'tk-binding-lamp';
+				lamp.title = '代理未就绪或检测中';
+				lamp.setAttribute('role', 'img');
+				lamp.setAttribute('aria-label', lamp.title);
+				field.before(group);
+				group.append(field, lamp);
+				return { field: field, row: row, lamp: lamp };
+			});
+			function normalizeMac(raw){
+              var value=raw.trim();
+              if(!/^(?:[a-f0-9]{12}|(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}|(?:[a-f0-9]{4}\.){2}[a-f0-9]{4}|(?:[a-f0-9]{2}\s+){5}[a-f0-9]{2})$/i.test(value))return null;
+              return value.replace(/[^a-f0-9]/ig,'').toUpperCase().match(/../g).join(':');
+            }
+            section.addEventListener('paste',function(e){
+              if(!e.target.matches('input[name$=".mac"],input[name$=".mac2"]')||!e.clipboardData)return;
+              var value=normalizeMac(e.clipboardData.getData('text/plain'));
+              if(!value)return;
+              e.preventDefault();e.target.value=value;
+              e.target.dispatchEvent(new Event('input',{bubbles:true}));
+              e.target.dispatchEvent(new Event('change',{bubbles:true}));
+            },true);
+            var jump = /^#tk-guard-([a-f0-9]{12})$/i.exec(location.hash);
+			if (jump) requestAnimationFrame(function(){ locateGuard(jump[1]); });
+			if (!lamps.length && !relayStatus && !guardBox) return;
+			function renderRelay() {
+				if (!relayStatus) return;
+				var text, state = 'pending';
+				var picker = relayRow.querySelector('select');
+				var toggle = relaySection.querySelector('input[type="checkbox"]');
+				if (!relay) text = '状态不可用';
+				else if ((picker && picker.value !== relay.node_id) || (toggle && toggle.checked !== relay.enabled))
+					text = '待保存';
+				else if (!relay.enabled) { text = '中转未开启'; state = 'off'; }
+				else if (!relay.node_exists) text = '未选择可用节点';
+				else if (!relay.total) { text = '暂无 S5 设备'; state = 'off'; }
+				else if (relay.ready === relay.total) { text = '中转正常'; state = 'ready'; }
+				else if (relay.failed) text = relay.ready ? '部分中转异常' : '中转异常';
+				else text = '中转未就绪';
+				if (relayStatus.dataset.state !== state) relayStatus.dataset.state = state;
+				if (relayLabel.textContent !== text) {
+					relayStatus.title = text;
+					relayLabel.textContent = text;
+				}
+			}
+			function render() {
+				renderRelay();
+				var byField = new Map();
+				latest.forEach(function (entry) {
+					byField.set(entry.section + '.' + entry.field, entry);
+				});
+				lamps.forEach(function (item) {
+					var field = item.field, row = item.row, lamp = item.lamp;
+					var node = row && row.querySelector('[name$=".node"]');
+					var entry = byField.get(field.name.slice('cbid.passwall_smart.'.length));
+					var mac = field.value.trim().toUpperCase();
+					var ready = entry && node && node.value && entry.node_id === node.value &&
+						entry.mac === mac && entry.ok && entry.up && entry.deployed && entry.health === true;
+					var label = !mac ? '未填写 MAC' : !entry ? '状态待确认' :
+                        entry.mac !== mac || !node || node.value !== entry.node_id ? '待保存或应用' :
+                        entry.reason || (ready ? '代理正常' : '正在检测');
+					if (entry && entry.mac === mac && entry.guard_message) label += ' · 防直连：'+entry.guard_message;
+					lamp.classList.toggle('is-ready', !!ready);
+					lamp.title = label;
+					lamp.setAttribute('aria-label', label);
+				});
+			}
+			var expireLamps;
+			async function refresh() {
+				if (!section.isConnected) return;
+				if (!document.hidden) {
+					try {
+						var url = typeof L !== 'undefined' ? L.url('admin', 'tk_status') : '/cgi-bin/luci/admin/tk_status';
+						var ac=new AbortController(), timer=setTimeout(function(){ac.abort()},8000);
+                        var response = await fetch(url + '?view=bindings', { signal:ac.signal,cache:'no-store',credentials:'same-origin' });
+						if (!response.ok) throw new Error('status unavailable');
+						var data = await response.json();
+						clearTimeout(expireLamps);
+						expireLamps = setTimeout(function(){
+							if (section.isConnected) { latest=[]; relay=null; render(); }
+						},12000);
+						latest = data.proxy && Array.isArray(data.proxy.bindings) ? data.proxy.bindings : [];
+						relay = data.proxy && data.proxy.relay;
+						showGuard(data.proxy && data.proxy.guard);
+					} catch (_) {
+						latest = [];
+						relay = null;
+						showGuard(null);
+                    } finally { clearTimeout(timer); }
+					if (section.isConnected) render();
+				}
+				if (section.isConnected) setTimeout(refresh, 5000);
+			}
+			section.addEventListener('input', render);
+			section.addEventListener('change', render);
+			if (relaySection) relaySection.addEventListener('change', renderRelay);
+			refresh();
+		}
+		function attach() {
+			var section = document.getElementById('cbi-passwall_smart-binding');
+			if (!section && !document.getElementById('tk-socks-import-entry')) return;
+			var tabs = document.getElementById('tabmenu');
+			if (tabs && !document.getElementById('tk-phone-title')) {
+				var title = document.createElement('h1');
+				title.id = 'tk-phone-title';
+				title.textContent = '手机节点绑定';
+				tabs.before(title);
+			}
+			if (!section || section.querySelector('.tk-binding-search')) return;
+			var heading = section.querySelector('h3');
+			if (!heading) return;
+			var toolbar = document.createElement('div');
+			toolbar.className = 'tk-binding-toolbar';
+			section.insertBefore(toolbar, heading);
+			toolbar.appendChild(heading);
+			var tools = document.createElement('div');
+			tools.className = 'tk-binding-tools';
+			toolbar.appendChild(tools);
+			var createBar = section.querySelector('.cbi-section-create');
+			if (createBar) {
+				var backToTop = document.createElement('button');
+				backToTop.type = 'button';
+				backToTop.className = 'btn cbi-button tk-binding-back-top';
+				backToTop.textContent = '回到顶部 ↑';
+				backToTop.addEventListener('click', function () {
+					heading.tabIndex = -1;
+					heading.focus({ preventScroll: true });
+					var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+					toolbar.scrollIntoView({ block: 'start', behavior: reducedMotion ? 'auto' : 'smooth' });
+				});
+				createBar.appendChild(backToTop);
+			}
+			var form = section.closest('form');
+			var summary = form && form.querySelector('#tk-binding-summary');
+			if (summary) {
+				var summarySection = summary.closest('.cbi-section');
+				heading.appendChild(summary);
+				if (summarySection && summarySection !== section) summarySection.remove();
+			}
+			if (form && !form.dataset.tkSubmitGuard) {
+                form.dataset.tkSubmitGuard = '1';
+                var busyUntil = 0;
+                form.addEventListener('click', function(e) {
+                    if (!e.target.closest('.cbi-button-apply')) return;
+                    if (Date.now() < busyUntil) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+                    busyUntil = Date.now() + 1200;
+                }, true);
+                form.addEventListener('submit', function(e) {
+                    if (e.defaultPrevented) { busyUntil = 0; return; }
+                    if (form.dataset.tkSaving) { e.preventDefault(); return; }
+                    form.dataset.tkSaving = '1';
+                    setTimeout(function(){ delete form.dataset.tkSaving; }, 8000);
+                });
+                window.addEventListener('pageshow',function(){ busyUntil=0; delete form.dataset.tkSaving; });
+            }
+            var pageActions = form && form.querySelector('.cbi-page-actions');
+			if (pageActions && pageActions.querySelector('.cbi-button-apply')) {
+				pageActions.querySelectorAll('.cbi-button-save, .cbi-button-reset').forEach(function (button) {
+					button.remove();
+				});
+				pageActions.classList.add('tk-binding-page-actions');
+				tools.appendChild(pageActions);
+			}
+			var table = section.querySelector('table.cbi-section-table');
+			if (table) {
+				var merged = false;
+				table.querySelectorAll('tr.cbi-section-table-row').forEach(function (row) {
+					var save = row.querySelector('td[data-name="_save_row"]');
+					var actions = row.querySelector('td.cbi-section-actions > div');
+					if (!save || !save.firstElementChild || !actions) return;
+					actions.classList.add('tk-binding-row-actions');
+					actions.prepend(save.firstElementChild);
+					save.remove();
+					merged = true;
+				});
+				var titles = table.querySelector('.cbi-section-table-titles');
+				if (merged && titles && titles.cells.length === 6) {
+					var actionTitle = document.createElement('span');
+					actionTitle.className = 'tk-binding-action-title';
+					actionTitle.textContent = titles.cells[4].textContent;
+					titles.cells[5].replaceChildren(actionTitle);
+					titles.cells[4].remove();
+					table.classList.add('tk-binding-combined');
+				}
+			}
+			var bar = document.createElement('span'); bar.className = 'tk-binding-search';
+			var input = document.createElement('input'); input.type = 'search';
+			input.placeholder = '名称 / MAC / IP / 节点'; input.setAttribute('aria-label', '搜索设备名称、编号、MAC、IP 或节点');
+			var next = document.createElement('button'); next.type = 'button'; next.textContent = '定位';
+			var clear = document.createElement('button'); clear.type = 'button'; clear.textContent = '清除';
+			var count = document.createElement('output'); count.setAttribute('aria-live', 'polite');
+			bar.append(input, next, clear, count); tools.prepend(bar);
+			var matches = [], index = -1, timer;
+			function find() {
+				var q = input.value.trim().toLocaleLowerCase(); matches = []; index = -1;
+				section.querySelectorAll('input[name$=".name"]').forEach(function (field) {
+					var row = field.closest('tr') || field.closest('.tr');
+					if (!row) return;
+					var sel=row.querySelector('select[name$=".node"]');
+                    var values=[field.value,sel && sel.selectedOptions[0] && sel.selectedOptions[0].text];
+                    row.querySelectorAll('input[name$=".mac"],input[name$=".mac2"]').forEach(function(m){values.push(m.value,ipMap[m.value.toLowerCase()])});
+                    var hit=!!q && values.join(' ').toLocaleLowerCase().includes(q);
+					row.classList.toggle('tk-binding-match', hit);
+					if (hit) matches.push(row);
+				});
+				count.textContent = q ? (matches.length ? '找到 ' + matches.length + ' 行' : '未找到') : '';
+			}
+			function locate() {
+				if (!matches.length) return;
+				index = (index + 1) % matches.length;
+				matches[index].scrollIntoView({ block: 'center', behavior: 'smooth' });
+				count.textContent = (index + 1) + ' / ' + matches.length + ' 行';
+			}
+			input.addEventListener('input', function () { clearTimeout(timer); find(); timer = setTimeout(locate, 300); });
+			input.addEventListener('keydown', function (e) {
+				if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); locate(); }
+				if (e.key === 'Escape') { e.preventDefault(); clearTimeout(timer); input.value = ''; find(); }
+			});
+			next.addEventListener('click', function () { clearTimeout(timer); locate(); });
+			clear.addEventListener('click', function () { clearTimeout(timer); input.value = ''; find(); input.focus(); });
+			section.addEventListener('input', function (e) { if (e.target.matches('input[name$=".name"]')) find(); });
+            var ipMap=Object.create(null);
+            var trigger=document.createElement('button');
+            trigger.type='button';trigger.textContent='批量管理';trigger.id='tk-assign';
+            bar.appendChild(trigger);
+            var dirty=false;
+            function markDirty(e){
+              if(e.target.matches('input[name^="cbid."],select[name^="cbid."]'))dirty=true;
+            }
+            form.addEventListener('input',markDirty);
+            form.addEventListener('change',markDirty);
+            form.addEventListener('submit',function(e){if(!e.defaultPrevented)dirty=false});
+            window.addEventListener('beforeunload',function(e){if(dirty){e.preventDefault();e.returnValue=''}});
+            function occupancy(){
+              var rows=fields(), counts=new Map();
+              rows.forEach(function(r){
+                if(!r.node)return;
+                if(!counts.has(r.node))counts.set(r.node,new Set());
+                [r.mac,r.mac2].filter(Boolean).forEach(function(mac){counts.get(r.node).add(mac.toLowerCase())});
+              });
+              rows.forEach(function(r){Array.from(r.s.options).forEach(function(o){
+                if(!o.value)return;
+                if(!o.dataset.tkTitle)o.dataset.tkTitle=o.text;
+                var n=counts.has(o.value)?counts.get(o.value).size:0;
+                var text=o.dataset.tkTitle+(n?' · '+n+' 台':'');
+                if(o.text!==text)o.text=text;
+              })});
+            }
+            form.addEventListener('change',occupancy);
+            section.addEventListener('focusin',function(e){if(e.target.matches('select[name$=".node"]'))occupancy()});
+            occupancy();
+            function statusData(view){
+              return fetch(L.url('admin','tk_status')+view,{cache:'no-store'}).then(function(r){if(!r.ok)throw Error('无法读取当前配置');return r.json()});
+            }
+            input.addEventListener('focus',function(){
+              statusData('').then(function(d){(d.client_list||[]).forEach(function(c){ipMap[c.mac.toLowerCase()]=c.ip});find()}).catch(function(){});
+            });
+            function fields(){
+              return Array.from(section.querySelectorAll('select[name$=".node"]')).map(function(s){
+                var row=s.closest('tr'),get=function(k){return row.querySelector('input[name$=".'+k+'"]').value};
+                return {id:s.name.split('.')[2],s:s,name:get('name'),mac:get('mac'),mac2:get('mac2'),node:s.value};
+              });
+            }
+            function validate(meta,rows){
+              if(!meta.rows||!meta.nodes||Object.keys(meta.rows).length!==rows.length||rows.some(function(r){
+                var b=meta.rows[r.id];return !b||['mac','mac2','name','node'].some(function(k){return b[k]!==r[k]})
+              })||Array.from(form.querySelectorAll('input,select')).some(function(el){
+                if(el.type==='checkbox'||el.type==='radio')return el.checked!==el.defaultChecked;
+                if(el.type==='select-one')return el.value!==(Array.from(el.options).find(function(o){return o.defaultSelected})||el.options[0]||{}).value;
+                return el.type==='text' && el.value!==el.defaultValue
+              }))throw Error('配置已有变化，请先保存当前修改并刷新页面');
+            }
+            trigger.onclick=async function(){
+              trigger.disabled=true;
+              try{
+                var meta=await statusData('?view=assign'),rows=fields();validate(meta,rows);
+                if(!rows.length)throw Error('请先添加设备');
+                var dlg=document.createElement('dialog');dlg.id='tk-plan';
+                dlg.style.cssText='position:fixed;inset:0;margin:auto;width:min(900px,94vw);max-height:88vh;padding:20px;background:#19212d;color:#e0edff;border:1px solid #394962;border-radius:14px;overflow:auto';
+                function add(parent,tag,text,style){
+                  var x=document.createElement(tag);x.textContent=text;x.style.cssText=style||'';parent.appendChild(x);return x;
+                }
+                add(dlg,'strong','批量管理','font-size:18px');
+                var mode=add(dlg,'select','','margin-left:12px');
+                ['顺序分配 SOCKS5 落地节点','清空落地节点（保留绑定）','删除设备绑定'].forEach(function(label,i){add(mode,'option',label).value=String(i)});
+                var hint=
+                add(dlg,'p','按两侧勾选顺序一一配对。每行分配一个节点，同一行的两个 MAC 共用。取消再选可调整顺序。');
+                var grid=add(dlg,'div','','display:flex;gap:16px;flex-wrap:wrap'),chosen=[],targets=[];
+                var info=add(dlg,'div','','padding:12px 0;color:#82e6ef'),preview=add(dlg,'div','','max-height:33vh;overflow:auto;white-space:pre-wrap;line-height:2');
+                var ok=add(dlg,'button','预览分配','margin:12px 12px 0 0;background:#4066a6;color:white;padding:8px 14px;border-radius:7px'),cancel=add(dlg,'button','取消');
+                ok.type=cancel.type='button';cancel.onclick=function(){dlg.close()};dlg.onclose=function(){dlg.remove()};
+                var shown=false;
+                mode.onchange=update;
+                function update(){
+                  var action=mode.selectedIndex;
+                  grid.lastElementChild.style.display=action?'none':'';
+                  hint.textContent=['按勾选顺序一一分配，同一行的两个 MAC 共用节点。','保留名称和 MAC，所选设备将断网。','删除整行绑定，所选 MAC 将失去该绑定的防直连保护。'][action];
+                  shown=false;preview.textContent='';ok.textContent='预览分配';
+                  info.textContent='已选 '+chosen.length+' 行设备 · '+targets.length+' 个落地节点';
+                  if(action){info.textContent='已选 '+chosen.length+' 行设备';ok.textContent=action===1?'预览清空':'预览删除'}
+                  ok.disabled=!chosen.length||(!action&&chosen.length!==targets.length);
+                }
+                function column(title,items,arr){
+                  var box=add(grid,'div','','flex:1 1 290px;min-width:0');
+                  add(box,'b',title);var q=add(box,'input','','width:100%;margin:6px 0');q.placeholder='搜索';q.type='search';
+                  var list=add(box,'div','','max-height:30vh;overflow:auto');
+                  items.forEach(function(item){
+                    var label=add(list,'label','','display:flex;gap:7px;align-items:center;padding:6px 0;overflow-wrap:anywhere;cursor:pointer');
+                    var check=add(label,'input','');check.type='checkbox';var num=add(label,'b','','color:#80e9de');
+                    add(label,'span',item.title);item.num=num;
+                    check.onchange=function(){
+                      if(check.checked)arr.push(item);else arr.splice(arr.indexOf(item),1);
+                      num.textContent='';arr.forEach(function(v,i){v.num.textContent=String(i+1)});update();
+                    };
+                  });
+                  var all=add(box,'button','选中可见项','margin:4px 8px 0 0'),none=add(box,'button','清空选择');
+                  all.type=none.type='button';
+                  all.onclick=function(){Array.from(list.children).forEach(function(el){var cb=el.querySelector('input');if(el.style.display!=='none'&&!cb.checked)cb.click()})};
+                  none.onclick=function(){list.querySelectorAll('input:checked').forEach(function(cb){cb.click()})};
+                  q.oninput=function(){Array.from(list.children).forEach(function(el){el.style.display=el.textContent.toLowerCase().includes(q.value.trim().toLowerCase())?'flex':'none'})};
+                }
+                column('设备',rows.filter(function(r){return r.mac||r.mac2}).map(function(r){
+                  return {r:r,title:(r.name||'未命名')+' · '+[r.mac,r.mac2].filter(Boolean).join(' / ')};
+                }),chosen);
+                column('落地节点',Array.from(rows[0].s.options).filter(function(o){return o.value!==meta.relay&&meta.nodes[o.value]}).map(function(o){
+                  var n=rows.filter(function(r){return r.node===o.value}).length;
+                  return {id:o.value,title:o.text+' · '+(n?'已分配 '+n+' 行':'空闲')};
+                }),targets);
+                ok.onclick=async function(){
+                  if(!shown){
+                    preview.textContent=chosen.map(function(item,i){
+                      if(mode.selectedIndex)return (i+1)+'. '+item.title+' → '+(mode.selectedIndex===1?'清空节点，保留绑定':'删除整行，解除保护');
+                      var r=item.r,other=rows.filter(function(b){return b.node===targets[i].id&&!chosen.some(function(x){return x.r===b})});
+                      return (i+1)+'. '+item.title+'\n'+r.s.selectedOptions[0].text+' → '+targets[i].title+(other.length?'（与未选设备共用）':'')
+                    }).join('\n');shown=true;ok.textContent='确认保存并应用';return;
+                  }
+                  var action=mode.selectedIndex;
+                  if(action&&!confirm('已选 '+chosen.length+' 行。'+hint.textContent+' 确定继续？'))return;
+                  mode.disabled=ok.disabled=true;grid.inert=true;
+                  try{
+                    var fresh=await statusData('?view=assign');if(!dlg.open)return;
+                    validate(fresh,fields());
+                    if(!action&&(chosen.some(function(item){return !item.r.s.isConnected||!Array.from(item.r.s.options).some(function(o){return o.value===targets[chosen.indexOf(item)].id})})||meta.relay!==fresh.relay||targets.some(function(t){return fresh.nodes[t.id]!==meta.nodes[t.id]})))throw Error('节点已变化，请重新预览');
+                    var apply=pageActions.querySelector('.cbi-button-apply');
+                    if(!apply||apply.disabled||form.dataset.tkSaving||Date.now()<busyUntil)throw Error('正在保存，请稍后再试');
+                    var markers=[];
+                    if(action===1&&chosen.some(function(x){return !x.r.s.querySelector('option[value=""]')}))throw Error('无法清空，未提交');
+                    chosen.forEach(function(item,i){
+                      var r=item.r;
+                      if(action!==2){r.s.value=action?'':targets[i].id;return}
+                      var h=document.createElement('input');h.type='hidden';h.name='tk_delete_'+r.id;h.value=r.mac+'|'+r.mac2;
+                      form.appendChild(h);markers.push(h);
+                    });
+                    dlg.close();apply.click();
+                    setTimeout(function(){markers.forEach(function(h){h.remove()})},0);
+                  }catch(e){dlg.close();alert(e.message)}
+                };
+                update();document.body.appendChild(dlg);dlg.showModal();
+              }catch(e){alert(e.message)}finally{trigger.disabled=false}
+            };
+			watchStatus(section);
+		}
+		new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
+		attach();
+	})();
+}
+</script>
+<style>
+#node_list .tk-node-filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 4px 8px; }
+#node_list .tk-node-filter-row > .cbi-tabmenu { width: auto; max-width: 100%; margin: 0; }
+#node_list .tk-node-filter-row > .pw-filter { min-width: 0; max-width: 100%; margin: 0; }
+#node_list .tk-node-filter-row > .tk-node-manual-add { width: auto !important; margin: 0 !important; }
+</style>
+<script type="text/javascript">
+if (!window.tkNodeFilterLayout) {
+	window.tkNodeFilterLayout = true;
+	(function () {
+		var observedRoot, addButton;
+		var groupObserver = new MutationObserver(function (changes) {
+			if (changes.some(function (change) { return change.target.classList.contains('cbi-tabcontainer'); })) layout();
+		});
+		function layout() {
+			var root = document.getElementById('tk-socks-import-entry') && document.getElementById('node_list');
+			if (root !== observedRoot) {
+				groupObserver.disconnect();
+				observedRoot = root;
+				addButton = null;
+				if (root) groupObserver.observe(root, { subtree: true, attributes: true, attributeFilter: ['style', 'hidden'] });
+			}
+			if (!root) return;
+			var actions = root.parentElement.querySelector('.pw-toolbar');
+			var originalAdd = actions && actions.querySelector('input[onclick="node_action(\'add\')"]');
+			if (originalAdd) {
+				addButton = originalAdd;
+				addButton.classList.add('tk-node-manual-add');
+				addButton.hidden = false;
+				addButton.style.display = '';
+			}
+			var tabs = root.querySelector('ul.cbi-tabmenu');
+			if (!tabs || !tabs.children.length) {
+				if (actions && addButton && !actions.contains(addButton)) actions.prepend(addButton);
+				return;
+			}
+			var header = tabs.closest('.tk-node-filter-row');
+			var panels = Array.from(root.querySelectorAll('.cbi-tabcontainer'));
+			var current = panels.find(function (panel) {
+				return !panel.hidden && getComputedStyle(panel).display !== 'none';
+			});
+			var table = current && current.querySelector('table.cbi-section-table');
+			var filter = table && table.id && document.getElementById('pw-filter-' + table.id);
+			if (!header && (addButton || (filter && current.contains(filter)))) {
+				header = document.createElement('div');
+				header.className = 'tk-node-filter-row';
+				tabs.before(header);
+				header.appendChild(tabs);
+			}
+			if (!header) return;
+			var previous = header.querySelector('.pw-filter');
+			if (previous && previous !== filter) {
+				var previousTable = previous.__pwTable;
+				if (previousTable && root.contains(previousTable)) previousTable.before(previous);
+				else previous.remove();
+			}
+			if (addButton && addButton.parentNode !== header) {
+				header.appendChild(addButton);
+			}
+			if (filter && current.contains(filter)) {
+				if (addButton) addButton.before(filter);
+				else header.appendChild(filter);
+			}
+		}
+		new MutationObserver(layout).observe(document.body, { childList: true, subtree: true });
+		layout();
+	})();
+}
+</script>
+<style>
+.tk-mac-duplicate-row > td, .tk-mac-duplicate-row > .td { background: rgba(239,68,68,.09) !important; }
+input.tk-mac-duplicate { border: 2px solid #ef4444 !important; box-shadow: 0 0 0 2px rgba(239,68,68,.15); }
+.tk-mac-duplicate-warning { display: block; margin-top: 5px; color: #ef4444; font-size: 12px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+</style>
+<script type="text/javascript">
+// MAC duplicates are a visual warning only: never change or block submitted values.
+if (!window.tkMacDuplicateWarning) {
+	window.tkMacDuplicateWarning = true;
+	(function () {
+		var hints = new WeakMap(), timer;
+		function scan() {
+			var section = document.getElementById('cbi-passwall_smart-binding');
+			if (!section) return;
+			var fields = Array.from(section.querySelectorAll('input[name$=".mac"], input[name$=".mac2"]'));
+			var groups = new Map(), badRows = new Set();
+			fields.forEach(function (field) {
+				var value = field.value.trim().toLowerCase();
+				if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(value)) return;
+				if (!groups.has(value)) groups.set(value, []);
+				groups.get(value).push(field);
+			});
+			fields.forEach(function (field) {
+				var group = groups.get(field.value.trim().toLowerCase());
+				var duplicate = !!(group && group.length > 1), hint = hints.get(field);
+				field.classList.toggle('tk-mac-duplicate', duplicate);
+				var row = field.closest('tr') || field.closest('.tr');
+				if (duplicate && row) badRows.add(row);
+				if (duplicate) {
+					if (!hint) {
+						hint = document.createElement('span');
+						hint.className = 'tk-mac-duplicate-warning';
+						hint.setAttribute('role','button');hint.tabIndex=0;hint.style.cssText='cursor:pointer;pointer-events:auto';
+                        hint.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();hint.click()}};
+                        hint.title='点击定位下一处重复 MAC';
+						field.insertAdjacentElement('afterend', hint);
+						hints.set(field, hint);
+					}
+					var text = '⚠ MAC 重复：共有 ' + group.length + ' 处绑定，可能优先匹配前一条规则的节点。';
+					hint.onclick=function(){var target=group[(group.indexOf(field)+1)%group.length];target.scrollIntoView({block:'center',behavior:'smooth'});if(target.animate)target.animate([{boxShadow:'0 0 0 4px #ffb547'},{boxShadow:'none'}],{duration:1000,iterations:2})};
+                    text+=' 点击定位';
+                    if (hint.textContent !== text) hint.textContent = text;
+				} else if (hint) { hint.remove(); hints.delete(field); }
+			});
+			section.querySelectorAll('tr, .tr').forEach(function (row) {
+				row.classList.toggle('tk-mac-duplicate-row', badRows.has(row));
+			});
+		}
+		function schedule() { clearTimeout(timer); timer = setTimeout(scan, 80); }
+		document.addEventListener('input', schedule);
+		document.addEventListener('change', schedule);
+		new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+		scan();
+	})();
+}
+</script>
+<script type="text/javascript">
+// Route SOCKS batches to the Smart importer; leave other links to PassWall.
+if (!window.tkUnifiedNodeImport) {
+	window.tkUnifiedNodeImport = true;
+	(function () {
+		function importSocks(event) {
+			var popup = document.getElementById('add_link_div');
+			var button = event.target.closest('input[onclick], button[onclick]');
+			if (!popup || !button || !popup.contains(button) ||
+			    !/^add_link_div\.add_node\(\s*\);?$/.test(button.getAttribute('onclick').trim())) return;
+			var entry = document.getElementById('tk-socks-import-entry');
+			var input = popup.querySelector('textarea');
+			if (!entry || !input) return;
+			var lines = input.value.split(/\r?\n/).map(function (line) { return line.trim(); })
+				.filter(function (line) { return line && line.charAt(0) !== '#'; });
+			var isSocks = function (line) { return /^socks5?\\?:\/\//i.test(line); };
+			if (!lines.some(isSocks)) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			if (!lines.every(isSocks)) {
+				window.alert('请将 SOCKS5 链接和其他协议链接分开提交。');
+				return;
+			}
+			var token = entry.getAttribute('data-import-token');
+			var action = entry.getAttribute('data-import-action');
+			if (!token || !action) {
+				window.alert('请刷新节点管理页面后重试。');
+				return;
+			}
+			var form = document.createElement('form');
+			form.method = 'post';
+			form.action = action;
+			form.hidden = true;
+			function field(name, value) {
+				var element = document.createElement('input');
+				element.type = 'hidden';
+				element.name = name;
+				element.value = value;
+				form.appendChild(element);
+			}
+			field('token', token);
+			field('links', lines.join('\n'));
+			field('return_to_nodes', '1');
+			document.body.appendChild(form);
+			form.submit();
+		}
+		document.addEventListener('click', importSocks, true);
+		function attach() {
+			var entry = document.getElementById('tk-socks-import-entry');
+			if (!entry) return;
+			// Scope to the Smart node list. Keep dialog confirmation and all
+			// backend actions intact; hide only the redundant manual entry points.
+			document.querySelectorAll('input[onclick]').forEach(function (button) {
+				var action = button.getAttribute('onclick').trim();
+				if (action === "node_action('add')") {
+					var bottomAdd = !button.closest('.pw-toolbar-field, .tk-node-manual-add');
+					button.hidden = bottomAdd;
+					button.style.display = bottomAdd ? 'none' : '';
+				} else if (action === 'reassign_group_div.open()') {
+					button.hidden = false;
+					button.style.display = '';
+				} else if (action === 'add_link_div.open()') {
+					button.value = '通过链接添加节点（支持 SOCKS5）';
+					button.title = '支持 SOCKS5 和其他节点链接';
+				}
+			});
+
+		}
+		new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
+		attach();
+	})();
+}
+</script>
+<script>
+(function(){
+ if(typeof L==='undefined'||!location.pathname.includes('/admin/')||location.pathname.endsWith('/overview'))return;
+ var busy=false,banner;
+ document.addEventListener('tk-binding-guard',function(e){
+  var g=e.detail;
+  display(g?{failed:g.failed,pending:g.pending,message:g.message,error_code:g.error}:null);
+ });
+ function check(){
+  if(document.hidden||busy||document.getElementById('tk-guard-summary'))return;
+  busy=true;
+  var ac=new AbortController(),timer=setTimeout(function(){ac.abort()},8000);
+  fetch(L.url('admin','tk_status')+'?view=guard',{cache:'no-store',signal:ac.signal})
+   .then(function(r){return r.json()}).then(display).catch(function(){display(null)}).finally(function(){clearTimeout(timer);busy=false});
+ }
+ function display(s){
+    if(!s||typeof s.failed!=='number')s={failed:0,error_code:'stale',message:'状态待确认'};
+    if(!s.failed&&!s.pending&&!s.error_code){if(banner)banner.hidden=true;return}
+    if(!banner){
+     banner=document.createElement('a');banner.href=L.url('admin','overview');
+     banner.setAttribute('aria-live','polite');
+     banner.style.cssText='position:fixed;right:12px;bottom:64px;max-width:80vw;padding:9px 14px;border-radius:8px;color:white;z-index:999';
+     document.body.appendChild(banner);
+    }
+    banner.hidden=false;
+    banner.style.background=s.error_code==='stale'||(!s.failed&&!s.error_code)?'#865100':'#a32839';
+    banner.textContent='防直连 · '+(s.message||(s.failed?s.failed+' 台保护异常':s.pending+' 台待复核'));
+ }
+ check();setInterval(check,10000);
+})();
+</script>
+</body>
+</html>

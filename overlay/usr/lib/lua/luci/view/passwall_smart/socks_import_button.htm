@@ -1,0 +1,16 @@
+<%
+-- The importer lives inside the TK tabbed page on that firmware, so the link has
+-- to follow it or the tabs disappear as soon as the button is used.
+local tk = false
+local f = io.open("/usr/lib/lua/luci/controller/tk_crossborder.lua", "r")
+if f then f:close(); tk = true end
+local _, session_data = require("luci.dispatcher").is_authenticated({ methods = { "cookie:sysauth_https", "cookie:sysauth_http" } })
+local import_token = (session_data and session_data.token) or token or ""
+local import_action = url(tk and 'admin/phone/do/socks_import_run' or 'admin/services/passwall/smart_socks_import_run')
+%>
+<% if luci.http.formvalue('socks_result') == '1' then
+  local result = luci.sys.exec('cat /tmp/passwall-smart-socks-import.result 2>/dev/null') or ''
+  if #result > 0 then %>
+<div class="cbi-section" role="status"><%=result%></div>
+<% end end %>
+<div id="tk-socks-import-entry" hidden data-import-action="<%=pcdata(import_action)%>" data-import-token="<%=pcdata(import_token)%>"></div>

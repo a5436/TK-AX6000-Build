@@ -1,0 +1,45 @@
+#!/bin/sh
+# Keep service locks in the parent, not in long-lived proxy children.
+lua - <<'LUA'
+local function repair(path, replacements)
+  local f = io.open(path, "rb")
+  if not f then return end
+  local original = f:read("*a")
+  f:close()
+  local content = original
+  for _, item in ipairs(replacements) do
+    local first, last = content:find(item[1], 1, true)
+    if first then content = content:sub(1, first - 1) .. item[2] .. content:sub(last + 1) end
+  end
+  if content ~= original then
+    local output = assert(io.open(path, "wb"))
+    assert(output:write(content))
+    output:close()
+  end
+end
+local replacements = {}
+for _, spec in ipairs({{300, "boot"}, {60, "reload"}}) do
+  local call = "( apply_until_ready " .. spec[1] .. " /tmp/passwall-smart-incremental-" .. spec[2] .. ".log ) "
+  replacements[#replacements + 1] = {call .. "&", call .. "1000>&- </dev/null >/dev/null 2>&1 &"}
+end
+repair("/etc/init.d/passwall-smart-incremental", replacements)
+repair("/lib/upgrade/fwtool.sh", {{
+  'if (([ "${devicecompat#.*}" != "${imagecompat#.*}" ] || [ "$dev" = "$oem" ])) &&',
+  'if { [ "${devicecompat#.*}" != "${imagecompat#.*}" ] || [ "$dev" = "$oem" ]; } &&'
+}})
+-- Kept configuration may already contain customer nodes. The incremental
+-- service performs its narrower factory-node cleanup with reference repair.
+local first_boot = "/etc/uci-defaults/99-tk-crossborder"
+local file = io.open(first_boot, "rb")
+if file then
+  local content = file:read("*a")
+  file:close()
+  local first = content:find("stripped=0\n", 1, true)
+  local last = first and content:find("# Safety net for the same problem", first, true)
+  if first and last then
+    local output = assert(io.open(first_boot, "wb"))
+    output:write(content:sub(1, first - 1) .. "# Factory node cleanup is handled by the incremental service.\n\n" .. content:sub(last))
+    output:close()
+  end
+end
+LUA

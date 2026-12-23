@@ -1,0 +1,108 @@
+#!/bin/sh
+
+uci -q set system.@system[0].hostname='TK-CrossBorder'
+uci -q set system.@system[0].description='TK跨境系统'
+uci -q commit system
+
+# The identifier must be ASCII; the Chinese product name is display-only and a
+# non-ASCII ID here is what turned into mojibake in os-release.
+if [ -f /etc/os-release ]; then
+  sed -i 's/^ID=.*/ID="tk-crossborder"/' /etc/os-release
+fi
+
+# Argon is the default TK CrossBorder appearance. Bootstrap remains installed
+# only as LuCI's safe fallback. The appearance itself (dark mode, blur,
+# wallpaper) ships as /etc/config/argon.
+uci -q set luci.main.mediaurlbase='/luci-static/argon'
+uci -q set luci.main.lang='zh_cn'
+uci -q commit luci
+
+# IPv6 is disabled end to end so a managed phone cannot bypass the IPv4
+# proxy/kill-switch path through an IPv6 default route.
+uci -q delete network.lan.ip6assign
+uci -q set network.wan6.disabled='1'
+uci -q commit network
+uci -q set dhcp.lan.ra='disabled'
+uci -q set dhcp.lan.dhcpv6='disabled'
+uci -q set dhcp.lan.ndp='disabled'
+uci -q commit dhcp
+/etc/init.d/odhcpd disable >/dev/null 2>&1
+/etc/init.d/odhcpd stop >/dev/null 2>&1
+
+# The customer-facing operator account: no shell, no SSH. Its password is set
+# when the image is built, from a build secret, so it is not part of this source
+# tree. Here it only gets the pages it may reach - everything under 手机节点绑定,
+# plus the network and reboot pages.
+if ! id admin >/dev/null 2>&1; then
+  # Created without a password on purpose: an image built without that secret
+  # gets an account that exists and cannot log in, not a known default. The
+  # locked placeholder in /etc/shadow matters - passwd refuses to invent an entry
+  # for an account it cannot find there, and without one the password page could
+  # never set this account's password.
+  echo 'admin:x:1000:' >> /etc/group
+  echo 'admin:x:1000:1000:TK operator:/var:/bin/false' >> /etc/passwd
+  grep -q '^admin:' /etc/shadow || echo 'admin:!:0:0:99999:7:::' >> /etc/shadow
+fi
+
+uci -q delete rpcd.tk_operator
+uci set rpcd.tk_operator=login
+uci set rpcd.tk_operator.username='admin'
+uci set rpcd.tk_operator.password='$p$admin'
+# luci.getFeatures lives in the "unauthenticated" group, not in luci-base: every
+# page load asks for it, and without this the operator gets an Access denied
+# notification on every screen. It only reports which LuCI features exist.
+uci add_list rpcd.tk_operator.read='unauthenticated'
+uci add_list rpcd.tk_operator.read='luci-base'
+uci add_list rpcd.tk_operator.read='tk-crossborder'
+uci add_list rpcd.tk_operator.read='luci-mod-network-config'
+uci add_list rpcd.tk_operator.read='luci-mod-network-dhcp'
+uci add_list rpcd.tk_operator.read='luci-mod-system-reboot'
+# The WiFi client history page is linked from 手机节点绑定's WiFi page, so the
+# operator needs its ACL group as well. Its own menu entry stays hidden.
+uci add_list rpcd.tk_operator.read='luci-app-wifihistory'
+uci add_list rpcd.tk_operator.write='tk-crossborder'
+uci add_list rpcd.tk_operator.write='luci-mod-network-config'
+uci add_list rpcd.tk_operator.write='luci-mod-network-dhcp'
+uci add_list rpcd.tk_operator.write='luci-mod-system-reboot'
+uci commit rpcd
+
+# 出厂只保留 5G，这件事不能在首启脚本里做：这个镜像的 /etc/config/wireless 是
+# wifi 服务在首次启动时才生成的，比 uci-defaults 晚，改在这里会被生成过程覆盖
+# （真机上验证过：改完仍是 2.4G）。所以交给 /etc/init.d/tk-wifi-default，
+# 它的 START 在 wifi 之后，只跑一次。这里只把它启用起来。
+/etc/init.d/tk-wifi-default enable >/dev/null 2>&1
+
+# SSH 默认关闭，但服务本身保持启用：这样在 Dropbear 页勾选「启用实例」后点保存
+# 就会真的起来（服务被 disable 时，procd 触发器不生效，那个「启动」按钮是静默无效的，
+# 不熟悉的人会以为开成功了）。option enable 就是那把默认关闭的开关。
+uci -q set dropbear.main.enable='0'
+uci -q commit dropbear
+/etc/init.d/dropbear enable >/dev/null 2>&1
+/etc/init.d/dropbear stop >/dev/null 2>&1
+
+chmod +x /etc/init.d/tk-bound-guard /etc/init.d/passwall-smart-incremental /usr/libexec/passwall-smart/* 2>/dev/null
+/etc/init.d/tk-bound-guard enable
+/etc/init.d/tk-events enable
+/etc/init.d/tk-relay-auto enable
+# Newly enabled rc.d links may not be part of the current boot's shell glob.
+/usr/libexec/passwall-smart/wifi-killswitch --early || logger -t tk-guard "First boot protection needs repair"
+/etc/init.d/passwall-smart-incremental enable 2>/dev/null
+lua /usr/libexec/passwall-smart/menu-integration.lua install 2>/dev/null
+
+# Factory-node cleanup is handled by the incremental service, which repairs
+# binding references and preserves imported nodes during a kept-config upgrade.
+
+# Safety net for the same problem the reload trigger covers: the operator saves
+# a binding in the web UI and the proxy has to come up even if that trigger was
+# missed (service restarting, apply lock held, config changed by a script). Once
+# a minute is cheap and it makes the failure self-healing.
+CRON_LINE='* * * * * /usr/libexec/passwall-smart/config-watchdog'
+mkdir -p /etc/crontabs
+touch /etc/crontabs/root
+grep -qF '/usr/libexec/passwall-smart/config-watchdog' /etc/crontabs/root ||
+  echo "$CRON_LINE" >> /etc/crontabs/root
+/etc/init.d/cron enable >/dev/null 2>&1
+/etc/init.d/cron restart >/dev/null 2>&1
+
+rm -rf /tmp/luci-*
+exit 0

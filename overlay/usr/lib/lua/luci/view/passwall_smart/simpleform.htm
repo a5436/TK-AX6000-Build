@@ -1,0 +1,43 @@
+<%
+        local dispatcher = require "luci.dispatcher"
+        local _, session_data = dispatcher.is_authenticated({ methods = { "cookie:sysauth_https", "cookie:sysauth_http" } })
+        local page_token = (session_data and session_data.token) or token or ""
+        if not self.embedded then
+%><form method="post" enctype="multipart/form-data" action="<%=REQUEST_URI%>">
+<input type="hidden" name="token" value="<%=pcdata(page_token)%>" />
+<input type="hidden" name="cbi.submit" value="1" /><%
+        end
+%><div class="cbi-map" id="cbi-<%=self.config%>"><%
+        if self.title and #self.title > 0 then
+%><h2 name="content"><%=self.title%></h2><%
+        end
+        if self.description and #self.description > 0 then
+%><div class="cbi-map-descr"><%=self.description%></div><%
+        end
+        self:render_children()
+%></div><%
+        if self.message then
+%><div class="alert-message notice"><%=self.message%></div><%
+        end
+        if self.errmessage then
+%><div class="alert-message warning"><%=self.errmessage%></div><%
+        end
+        if not self.embedded then
+                local display_submit = (self.submit ~= false)
+                local display_reset = (self.reset ~= false)
+                if display_submit or display_reset then
+%><div class="cbi-page-actions"><%
+                        if display_submit then
+                                local label = pcdata(self.submit or translate("Submit"))
+%><input class="btn cbi-button cbi-button-save" type="submit" value="<%=label%>" /><%
+                        end
+                        if display_reset then
+                                local label = pcdata(self.reset or translate("Reset"))
+%><input class="btn cbi-button cbi-button-reset" type="reset" value="<%=label%>" /><%
+                        end
+%></div><%
+                end
+%></form><%
+        end
+%>
+<script>cbi_init();</script>

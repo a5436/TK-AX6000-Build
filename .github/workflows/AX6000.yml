@@ -1,0 +1,242 @@
+name: 构建 TK跨境系统 AX6000
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      TZ: Asia/Shanghai
+      TARGET: mediatek_filogic
+    steps:
+    - name: 检出配置
+      uses: actions/checkout@v4
+    - name: ARM64 Rust
+      working-directory: tk2
+      run: |
+        cargo test
+        rustup target add aarch64-unknown-linux-musl
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld RUSTFLAGS='-C linker-flavor=ld.lld -C target-feature=+crt-static' cargo build --release --target aarch64-unknown-linux-musl
+    - name: 清理磁盘空间
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: false
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        swap-storage: true
+    - name: 安装构建依赖
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo apt-get -qq update
+        sudo apt-get -qq install build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget dwarves llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils ccache rename libelf-dev device-tree-compiler libgmp3-dev libmpc-dev libfuse-dev squashfs-tools
+        sudo apt-get -qq clean
+    - name: 克隆 25.12 源码
+      run: |
+        if [ "${{ (inputs.source || 'openwrt') }}" = "immortalwrt" ]; then
+          git clone --depth 1 --branch openwrt-25.12 https://github.com/immortalwrt/immortalwrt.git openwrt
+        else
+          git clone --depth 1 --branch openwrt-25.12 https://github.com/openwrt/openwrt.git openwrt
+        fi
+    - name: 应用 Kwrt 与 TK跨境系统 定制
+      shell: bash
+      run: |
+        function git_clone_path() {
+          local branch="$1" rurl="$2" mv_mode="$3"
+          if [[ "$mv_mode" != "mv" ]]; then shift 2; else shift 3; fi
+          local rootdir="$PWD" tmpdir
+          tmpdir="$(mktemp -d)"
+          git clone -b "$branch" --depth 1 --filter=blob:none --sparse "$rurl" "$tmpdir"
+          cd "$tmpdir"
+          git sparse-checkout set "$@"
+          if [[ "$mv_mode" != "mv" ]]; then cp -rn ./* "$rootdir/"; else mv -n "$@"/* "$rootdir/$@/"; fi
+          cd "$rootdir"
+          rm -rf "$tmpdir"
+        }
+        export -f git_clone_path
+        cp -rf devices/common/. openwrt/
+        cp -rf devices/${TARGET}/. openwrt/
+        cp -rf devices openwrt/
+        cd openwrt
+        sed -i '1a REPO_TOKEN=' devices/common/diy.sh
+        bash devices/common/diy.sh
+        cp -f devices/common/.config .config
+        printf '\n' >> .config
+        cat devices/${TARGET}/.config >> .config
+        sed -i '/CONFIG_PACKAGE_geoview/d; /CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview/d; /CONFIG_PACKAGE_sing-box/d; /CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox/d' .config
+        printf '%s\n' '# CONFIG_PACKAGE_geoview is not set' '# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview is not set' '# CONFIG_PACKAGE_sing-box is not set' '# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox is not set' 'CONFIG_PACKAGE_conntrack=y' >> .config
+        bash devices/${TARGET}/diy.sh
+        cp -Rf ./diy/* ./ 2>/dev/null || true
+        cp -rn devices/common/patches devices/${TARGET}/ 2>/dev/null || true
+        find "devices/${TARGET}/patches" -maxdepth 1 -type f -name '*.revert.patch' -print0 2>/dev/null | sort -z | xargs -0 -r -n 1 sh -c 'patch -d . -R --no-backup-if-mismatch -p1 -F 1 -i "$0"' || true
+        find "devices/${TARGET}/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 2>/dev/null | sort -z | xargs -0 -r -n 1 sh -c 'patch -d . --no-backup-if-mismatch -p1 -F 1 -i "$0"' || true
+    - name: Generate unique initial root password and encrypt for owner
+      working-directory: openwrt
+      run: |
+        umask 077
+        pw=$(openssl rand -hex 16)
+        printf '%s' "$pw" | openssl pkeyutl -encrypt -pubin -inkey ../owner-public.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out ../root-password.enc
+        hash=$(printf '%s' "$pw" | openssl passwd -5 -stdin)
+        unset pw
+        sed -i "s#^root:[^:]*:#root:$hash:#" package/base-files/files/etc/shadow
+        grep -Fq "root:$hash:" package/base-files/files/etc/shadow
+        chmod 600 package/base-files/files/etc/shadow
+    - name: 解析并校验配置
+      working-directory: openwrt
+      run: |
+        # Kwrt's override introduced an nginx dependency cycle. Use the
+        # official LuCI collection and keep its HTTPS runtime explicit.
+        test -f feeds/luci/collections/luci-nginx/Makefile
+        if [ -L package/feeds/kiddin9/luci-nginx ]; then
+          unlink package/feeds/kiddin9/luci-nginx
+        fi
+        test ! -e package/feeds/kiddin9/luci-nginx
+        mkdir -p package/feeds/luci
+        ln -sfn ../../../feeds/luci/collections/luci-nginx package/feeds/luci/luci-nginx
+        test "$(readlink -f package/feeds/luci/luci-nginx)" = "$PWD/feeds/luci/collections/luci-nginx"
+        make defconfig
+        for pkg in luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci nginx-mod-ubus uwsgi uwsgi-luci-support uwsgi-cgi-plugin uwsgi-syslog-plugin; do
+          grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config || { echo "::error::Required web package $pkg is not built into the image"; exit 1; }
+        done
+        grep -Fxq 'CONFIG_NGINX_HTTP_UWSGI=y' .config || { echo "::error::Nginx has no uWSGI support"; exit 1; }
+        grep -E 'CONFIG_TARGET_DEVICE.*ax6000|CONFIG_PACKAGE_(luci-app-passwall|xray-core|nlbwmon|luci-app-argon-config)|CONFIG_TARGET_ROOTFS_INITRAMFS' .config
+
+        # Fail here rather than two hours later: these decide whether the image
+        # matches the device and whether the known-bad packages are out.
+        stock=CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000
+        if ! grep -q "^${stock}=y" .config; then
+          echo "ERROR: the stock-layout device is not selected"; exit 1
+        fi
+        if grep -q "^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000-ubootmod=y" .config; then
+          echo "ERROR: the ubootmod layout is selected; vendor U-Boot cannot boot it"; exit 1
+        fi
+        if grep -q "^CONFIG_PACKAGE_kmod-rtl8189es=y" .config; then
+          echo "ERROR: rtl8189es is still selected; this board has no such radio"; exit 1
+        fi
+        if [ "$(sed -n 's/^GO_DEFAULT_VERSION:=//p' feeds/packages/lang/golang/golang-values.mk)" != "1.27" ]; then
+          echo "ERROR: Go default is not 1.27; xray-core requires Go >= 1.27"; exit 1
+        fi
+        echo "configuration checks passed"
+    - name: 提前校验 Go 工具链
+      working-directory: openwrt
+      run: |
+        # xray-core failed two hours in because the tree's Go was older than its
+        # go.mod demands. Building the dummy `golang` package exercises exactly
+        # the resolution the real build performs (golang/host ->
+        # golang$(GO_DEFAULT_VERSION)/host), so a regression surfaces here in
+        # minutes rather than after the whole firmware compile.
+        echo "--- golang-values.mk that xray's Makefile includes ---"
+        grep '^GO_DEFAULT_VERSION' feeds/packages/lang/golang/golang-values.mk
+        echo "--- the dummy package golang/host resolves to ---"
+        for f in package/feeds/*/golang/Makefile; do
+          [ -f "$f" ] || continue
+          echo "== $f"
+          grep -E '^(PKG_NAME|PKG_VERSION|HOST_BUILD_DEPENDS)' "$f"
+        done
+        echo "--- golang1.x packages the feeds provide ---"
+        ls -d package/feeds/*/golang1.* 2>/dev/null || echo "   (none installed)"
+        # The package may be linked from the official packages feed or from
+        # kiddin9. Never hard-code the feed directory: feeds install chooses
+        # the owner, while both variants expose the same golang/host target.
+        # Installed feed packages are symlinks; follow them for -type d.
+        dummy="$(find -L package/feeds -mindepth 2 -maxdepth 2 -type d -name golang -print -quit)"
+        if [ -z "$dummy" ] || [ ! -f "$dummy/Makefile" ]; then
+          echo "ERROR: no installed golang dummy package was found"; exit 1
+        fi
+        echo "using dummy package: $dummy"
+        echo "--- building the toolchain it resolves to (verbose) ---"
+        make "$dummy/host/compile" V=s -j$(nproc) || make "$dummy/host/compile" V=s
+        echo "--- toolchains produced ---"
+        ls -d staging_dir/hostpkg/lib/go-* 2>/dev/null || true
+        if [ ! -x staging_dir/hostpkg/lib/go-1.27/bin/go ]; then
+          echo "ERROR: no Go 1.27 toolchain was produced; xray-core needs one"; exit 1
+        fi
+        staging_dir/hostpkg/lib/go-1.27/bin/go version
+        echo "Go toolchain check passed"
+    - name: 下载软件包
+      working-directory: openwrt
+      run: make download -j8
+    - name: 编译固件
+      working-directory: openwrt
+      run: |
+        make -j$(nproc) || make -j1 V=s
+    - name: 收集产物
+      run: |
+        mkdir -p output
+        find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -type f \( -name '*redmi-router-ax6000*' -o -name 'sha256sums' -o -name '*.manifest' \) -exec cp -v {} output/ \;
+        cd output
+        # The image names already carry the Chinese product name set through
+        # CONFIG_VERSION_MANUFACTURER, so they are left exactly as the build
+        # produced them. Renaming them to ASCII only made them harder to match
+        # against the system's own name.
+        echo "--- collected ---"
+        ls -l
+        # A stock-layout build must produce the vendor U-Boot web recovery
+        # image (factory.bin, a complete UBI written with a .bin name) and a
+        # sysupgrade image. Fail loudly rather than upload something the
+        # vendor bootloader cannot take.
+        test -n "$(find . -maxdepth 1 -name '*factory.bin' -print -quit)" || { echo "ERROR: no factory.bin produced"; exit 1; }
+        test -n "$(find . -maxdepth 1 -name '*sysupgrade.bin' -print -quit)" || { echo "ERROR: no sysupgrade.bin produced"; exit 1; }
+        if find . -maxdepth 1 -name '*.itb' | grep -q .; then
+          echo "ERROR: an .itb image was produced; the target is the wrong layout"; exit 1
+        fi
+        # Verify the produced sysupgrade filesystem, not just Kconfig.
+        set -- ./*filogic.manifest
+        test "$#" -eq 1 && test -f "$1"
+        for pkg in luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci nginx-mod-ubus uwsgi uwsgi-luci-support uwsgi-cgi-plugin uwsgi-syslog-plugin; do
+          awk -v pkg="$pkg" '$1 == pkg && $2 == "-" { found=1 } END { exit !found }' "$1" ||
+            { echo "::error::Required web package $pkg missing from image manifest"; exit 1; }
+        done
+        set -- ./*-squashfs-sysupgrade.bin
+        test "$#" -eq 1 && test -f "$1"
+        image="$1"
+        image_root="$(mktemp)"
+        image_listing="$(mktemp)"
+        trap 'rm -f "$image_root" "$image_listing"' EXIT
+        tar -xOf "$image" sysupgrade-xiaomi_redmi-router-ax6000/root > "$image_root"
+        unsquashfs -l "$image_root" > "$image_listing"
+        for path in usr/libexec/passwall-smart/tk-deployment-budget usr/sbin/nginx usr/sbin/uwsgi etc/init.d/nginx etc/init.d/uwsgi etc/nginx/conf.d/luci.locations etc/uwsgi/vassals/luci-webui.ini etc/uci-defaults/98-tk-remote-management; do
+          grep -Fxq "squashfs-root/$path" "$image_listing" ||
+            { echo "::error::Required management file /$path missing from firmware"; exit 1; }
+        done
+        cp "$GITHUB_WORKSPACE/root-password.enc" .
+        sha256sum * > TK跨境系统-SHA256SUMS.txt
+    - name: 写入刷机说明
+      run: |
+        cd output
+        {
+          echo "TK跨境系统 红米 AX6000（原厂 U-Boot / stock 分区布局）"
+          echo
+          echo "首次刷入 —— 通过 U-Boot 网页恢复模式（浏览器打开 192.168.31.1）："
+          find . -maxdepth 1 -name '*factory.bin' -printf '  %f\n'
+          echo "  这个文件内容是一整块 UBI 镜像，扩展名是 .bin 是为了让原厂恢复模式接受。"
+          echo
+          echo "之后升级 —— 在 OpenWrt 里 系统→备份/刷写 或 sysupgrade："
+          find . -maxdepth 1 -name '*sysupgrade.bin' -printf '  %f\n'
+          echo
+          echo "不要使用任何 .itb 文件（那是 OpenWrt U-Boot 布局的产物，原厂 U-Boot 无法启动）。"
+        } > FLASHING.txt
+        cat FLASHING.txt
+    - name: 上传固件
+      uses: actions/upload-artifact@v4
+      with:
+        name: TK-AX6000-2.0-alpha.1
+        path: output/
+        if-no-files-found: error
+        retention-days: 30
+'on':
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Build source
+        required: true
+        default: openwrt
+        type: choice
+        options:
+        - openwrt
+        - immortalwrt

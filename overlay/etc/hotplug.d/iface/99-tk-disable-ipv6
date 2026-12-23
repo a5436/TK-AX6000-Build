@@ -1,0 +1,4 @@
+#!/bin/sh
+case "$ACTION" in
+  ifup|ifupdate) /usr/libexec/passwall-smart/disable-ipv6 ;;
+esac

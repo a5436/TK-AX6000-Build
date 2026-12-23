@@ -1,0 +1,10 @@
+#!/bin/sh
+# netifd can re-enable an interface after the boot sysctl pass. Enforce the
+# product's IPv4-only policy after device/interface hotplug events as well.
+failed=0
+for setting in /proc/sys/net/ipv6/conf/*/disable_ipv6; do
+  [ -f "$setting" ] || continue
+  [ "$(cat "$setting" 2>/dev/null)" = 1 ] && continue
+  printf '1\n' >"$setting" 2>/dev/null || failed=1
+done
+exit "$failed"

@@ -1,0 +1,65 @@
+#!/bin/sh
+TABLE="passwall_smart_guard"
+STATE="/var/run/passwall-smart-guard.active"
+LOG="/tmp/passwall-smart-guard.log"
+LAN="$(uci -q get network.lan.device)"
+[ -n "$LAN" ] || LAN="br-lan"
+
+macs() {
+  uci -q show passwall_smart 2>/dev/null | sed -n "s/.*\.mac='\([0-9A-Fa-f:]*\)'.*/\1/p" | sort -u
+}
+
+disarm() {
+  nft delete table inet "$TABLE" 2>/dev/null
+  rm -f "$STATE"
+  echo "$(date '+%F %T') Guard disabled" >> "$LOG"
+}
+
+arm() {
+  local list=""
+  for mac in $(macs); do
+    case "$mac" in
+      [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f])
+        if [ -n "$list" ]; then list="$list, $mac"; else list="$mac"; fi ;;
+    esac
+  done
+  [ -n "$list" ] || return 0
+  nft delete table inet "$TABLE" 2>/dev/null
+  nft -f - <<EOF_NFT
+table inet $TABLE {
+  chain forward {
+    type filter hook forward priority -5; policy accept;
+    ether saddr { $list } oifname != "$LAN" counter drop comment "PassWall Smart fail-closed"
+  }
+}
+EOF_NFT
+  touch "$STATE"
+  echo "$(date '+%F %T') Guard armed for: $list" >> "$LOG"
+}
+
+healthy() { local nat mac ports port; nat="$(nft list chain inet passwall PSW_NAT 2>/dev/null)" || return 1; [ -n "$nat" ] || return 1; for mac in $(macs); do echo "$nat" | grep -qi "$mac" || return 1; ports="$(echo "$nat" | grep -i "$mac" | grep -oE "redirect to :[0-9]+" | grep -oE "[0-9]+" | sort -u)"; [ -n "$ports" ] || return 1; for port in $ports; do netstat -lnpt 2>/dev/null | grep -qE "[:.]$port[[:space:]].*xray" || return 1; done; done; return 0; }
+
+restart() {
+  : > "$LOG"
+  old_pids="$(pidof xray sing-box 2>/dev/null)"
+  arm || { echo "$(date '+%F %T') Guard arm failed" >> "$LOG"; exit 1; }
+  /etc/init.d/passwall stop >> "$LOG" 2>&1
+  for i in $(seq 1 20); do [ -z "$(pidof xray sing-box 2>/dev/null)" ] && break; sleep 1; done
+  /etc/init.d/passwall start >> "$LOG" 2>&1
+  for i in $(seq 1 45); do
+    new_pids="$(pidof xray sing-box 2>/dev/null)"
+    [ -n "$new_pids" ] && [ "$new_pids" != "$old_pids" ] && healthy && { sleep 2; disarm; exit 0; }
+    sleep 1
+  done
+  echo "$(date '+%F %T') PassWall unhealthy; Guard remains armed" >> "$LOG"
+  exit 1
+}
+
+case "$1" in
+  arm) arm ;;
+  disarm) disarm ;;
+  restart) restart ;;
+  check) healthy ;;
+  status) [ -f "$STATE" ] && echo armed || echo inactive ;;
+  *) echo "Usage: $0 {arm|disarm|restart|status|check}"; exit 2 ;;
+esac

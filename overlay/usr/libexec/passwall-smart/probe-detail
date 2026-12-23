@@ -1,0 +1,64 @@
+#!/bin/sh
+core=/usr/libexec/passwall-smart
+state=/var/run/passwall-smart-incremental
+slot="$1"
+port="$2"
+case "$slot" in ''|*[!0-9]*) exit 1;; esac
+case "$port" in ''|*[!0-9]*) exit 1;; esac
+pool=/var/run/passwall-smart-probe
+pid="$(cat "$state/$slot.pid")"
+case "$pid" in ''|*[!0-9]*) echo unverified; exit 0;; esac
+marker="$pool/fault-$slot"
+generation="$pid:$port"
+current() {
+  [ "$pid" = "$(cat "$state/$slot.pid")" ] &&
+    [ "$port" = "$(cat "$state/$slot.health_port")" ] && kill -0 "$pid" 2>/dev/null
+}
+current || { echo unverified; exit 0; }
+now="$(cut -d. -f1 /proc/uptime)"
+count=0
+if [ -s "$marker" ] && read -r saved first last n why <"$marker" &&
+   [ "$saved" = "$generation" ] && [ "$last" -ge "$((now-120))" ] && [ "$last" -le "$now" ]; then
+  case "$n" in 1|2|3|4) count="$n";; esac
+fi
+while :; do
+stamp="$(cut -d. -f1 /proc/uptime)"
+result="$("$core/probe-proxy" "$port" detail)"
+if [ "$result" = 204 ]; then
+  dns="$(cat "$state/$slot.dns_port")"
+  cache="$pool/dns-$slot"
+  key="$pid:$port:$dns"
+  if ! { [ -s "$cache" ] && read -r when saved <"$cache" &&
+         [ "$key" = "$saved" ] && [ "$when" -le "$stamp" ] && [ "$when" -gt "$((stamp-45))" ]; }; then
+    lua "$core/dns-test.lua" "$dns" >/dev/null 2>&1
+    case "$?" in
+      0) echo "$stamp $key" >"$cache.tmp" && mv "$cache.tmp" "$cache" ;;
+      1) result=dns ;;
+      *) result=unverified ;;
+    esac
+  fi
+fi
+current || { echo unverified; exit 0; }
+case "$result" in
+  204|unverified)
+    if [ "$result" = 204 ]; then echo "$pid $(date +%s)" > "$pool/ok-$slot.tmp" && mv "$pool/ok-$slot.tmp" "$pool/ok-$slot"; fi
+    rm -f "$marker"; echo "$result"; exit 0 ;;
+esac
+now="$(cut -d. -f1 /proc/uptime)"
+[ "$count" -ne 0 ] || first="$now"
+[ "$count" -ge 4 ] || count=$((count+1))
+# Diagnose relay versus landing only after sustained full-path failures.
+if [ "$count" -ge 3 ] && [ "$result" != dns ] && grep -q '^1:' "$state/$slot.relay" && [ -s "$state/$slot.relay_probe" ]; then
+  if "$core/probe-proxy" "$((port+4000))" detail >/dev/null; then result=landing
+  else result=relay; fi
+fi
+current || { echo unverified; exit 0; }
+now="$(cut -d. -f1 /proc/uptime)"
+echo "$generation $first $now $count $result" >"$marker.tmp" && mv "$marker.tmp" "$marker" || { echo unverified; exit 0; }
+case "$count" in
+  1) continue ;;
+  2) echo confirming ;;
+  *) echo "$result" ;;
+esac
+exit 0
+done
