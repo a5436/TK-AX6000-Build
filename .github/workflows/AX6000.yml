@@ -185,6 +185,7 @@ jobs:
         version=$(sed -n 's/^PKG_VERSION[:?]\?=[[:space:]]*//p' feeds/kiddin9/xray-core/Makefile)
         if [ "$version" = "26.12.22" ]; then
           rm -f feeds/kiddin9/xray-core/patches/120-restore-vmess-alterid-outbound.patch
+          rm -f feeds/kiddin9/xray-core/patches/130-add-naive-proxy.patch
         fi
         make package/feeds/kiddin9/xray-core/prepare -j1 V=s
     - name: 编译固件
