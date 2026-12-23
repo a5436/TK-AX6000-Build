@@ -181,12 +181,13 @@ jobs:
             lines[start:end] = ["@@ -3 +3,2 @@\n", " import (\n", additions[0]]
             patch.write_text("".join(lines))
         PY
-        # Omit the optional legacy AlterID extension on this incompatible release.
+        # Skip incompatible optional extensions only on this Xray release.
         version=$(sed -n 's/^PKG_VERSION[:?]\?=[[:space:]]*//p' feeds/kiddin9/xray-core/Makefile)
         if [ "$version" = "26.12.22" ]; then
           rm -f feeds/kiddin9/xray-core/patches/120-restore-vmess-alterid-outbound.patch
           rm -f feeds/kiddin9/xray-core/patches/130-add-naive-proxy.patch
           rm -f feeds/kiddin9/xray-core/patches/140-add-shadowsocksr-proxy.patch
+          rm -f feeds/kiddin9/xray-core/patches/150-add-tuic-proxy.patch
         fi
         make package/feeds/kiddin9/xray-core/prepare -j1 V=s
     - name: 编译固件
