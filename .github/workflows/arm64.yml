@@ -1,0 +1,24 @@
+name: AX6000 Rust ARM64
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and compile
+        working-directory: tk2
+        run: |
+          cargo test
+          rustup target add aarch64-unknown-linux-musl
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld RUSTFLAGS='-C linker-flavor=ld.lld -C target-feature=+crt-static' cargo build --release --target aarch64-unknown-linux-musl
+          readelf -h target/aarch64-unknown-linux-musl/release/tk-ax6000 | grep AArch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AX6000-ARM64-diagnostic
+          path: tk2/target/aarch64-unknown-linux-musl/release/tk-ax6000
+          if-no-files-found: error
