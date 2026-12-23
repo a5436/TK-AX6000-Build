@@ -159,6 +159,29 @@ jobs:
     - name: 下载软件包
       working-directory: openwrt
       run: make download -j8
+    - name: Validate Xray source patches
+      working-directory: openwrt
+      run: |
+        python3 - <<'PY'
+        from pathlib import Path
+        import re
+
+        patch = Path("feeds/kiddin9/xray-core/patches/110-add-anytls-proxy.patch")
+        if patch.exists():
+            lines = patch.read_text().splitlines(keepends=True)
+            header = next(i for i, line in enumerate(lines)
+                          if re.match(r'^\+\+\+ [^\s]*/main/distro/all/all\.go(?:\s|$)', line))
+            start = header + 1
+            end = next((i for i in range(start + 1, len(lines))
+                        if lines[i].startswith(("diff ", "--- "))), len(lines))
+            hunk = lines[start:end]
+            additions = [line for line in hunk if line.startswith("+")]
+            assert hunk[0].startswith("@@ ") and len(additions) == 1 and "/proxy/anytls" in additions[0]
+            assert not any(line.startswith("-") for line in hunk)
+            lines[start:end] = ["@@ -3 +3,2 @@\n", " import (\n", additions[0]]
+            patch.write_text("".join(lines))
+        PY
+        make package/feeds/kiddin9/xray-core/prepare -j1 V=s
     - name: 编译固件
       working-directory: openwrt
       run: |
