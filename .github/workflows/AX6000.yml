@@ -188,6 +188,11 @@ jobs:
           rm -f feeds/kiddin9/xray-core/patches/130-add-naive-proxy.patch
           rm -f feeds/kiddin9/xray-core/patches/140-add-shadowsocksr-proxy.patch
           rm -f feeds/kiddin9/xray-core/patches/150-add-tuic-proxy.patch
+          # Snell expects TUIC/Naive registrations. ShadowTLS and kcptun
+          # target transport files absent from the 26.12.22 source tree.
+          rm -f feeds/kiddin9/xray-core/patches/160-add-snell-proxy.patch
+          rm -f feeds/kiddin9/xray-core/patches/170-add-shadowtls-transport.patch
+          rm -f feeds/kiddin9/xray-core/patches/180-add-kcptun-transport.patch
         fi
         make package/feeds/kiddin9/xray-core/prepare -j1 V=s
     - name: 编译固件
