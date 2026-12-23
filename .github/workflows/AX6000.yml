@@ -97,7 +97,13 @@ jobs:
         mkdir -p package/feeds/luci
         ln -sfn ../../../feeds/luci/collections/luci-nginx package/feeds/luci/luci-nginx
         test "$(readlink -f package/feeds/luci/luci-nginx)" = "$PWD/feeds/luci/collections/luci-nginx"
+        # Keep Xray and its AnyTLS patches together across the runtime API change.
+        xray_rev=7b6207d484acef8a9d37b55d489493fbffedd895
+        git -C feeds/kiddin9 fetch --no-tags --depth=1 origin "$xray_rev"
+        git -C feeds/kiddin9 restore --source="$xray_rev" --worktree -- xray-core
+        grep -Fxq 'PKG_VERSION:=26.11.9' feeds/kiddin9/xray-core/Makefile
         make defconfig
+        grep -Fxq 'CONFIG_PACKAGE_xray-core=y' .config
         for pkg in luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci nginx-mod-ubus uwsgi uwsgi-luci-support uwsgi-cgi-plugin uwsgi-syslog-plugin; do
           grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config || { echo "::error::Required web package $pkg is not built into the image"; exit 1; }
         done
@@ -162,38 +168,6 @@ jobs:
     - name: Validate Xray source patches
       working-directory: openwrt
       run: |
-        python3 - <<'PY'
-        from pathlib import Path
-        import re
-
-        patch = Path("feeds/kiddin9/xray-core/patches/110-add-anytls-proxy.patch")
-        if patch.exists():
-            lines = patch.read_text().splitlines(keepends=True)
-            header = next(i for i, line in enumerate(lines)
-                          if re.match(r'^\+\+\+ [^\s]*/main/distro/all/all\.go(?:\s|$)', line))
-            start = header + 1
-            end = next((i for i in range(start + 1, len(lines))
-                        if lines[i].startswith(("diff ", "--- "))), len(lines))
-            hunk = lines[start:end]
-            additions = [line for line in hunk if line.startswith("+")]
-            assert hunk[0].startswith("@@ ") and len(additions) == 1 and "/proxy/anytls" in additions[0]
-            assert not any(line.startswith("-") for line in hunk)
-            lines[start:end] = ["@@ -3 +3,2 @@\n", " import (\n", additions[0]]
-            patch.write_text("".join(lines))
-        PY
-        # Skip incompatible optional extensions only on this Xray release.
-        version=$(sed -n 's/^PKG_VERSION[:?]\?=[[:space:]]*//p' feeds/kiddin9/xray-core/Makefile)
-        if [ "$version" = "26.12.22" ]; then
-          rm -f feeds/kiddin9/xray-core/patches/120-restore-vmess-alterid-outbound.patch
-          rm -f feeds/kiddin9/xray-core/patches/130-add-naive-proxy.patch
-          rm -f feeds/kiddin9/xray-core/patches/140-add-shadowsocksr-proxy.patch
-          rm -f feeds/kiddin9/xray-core/patches/150-add-tuic-proxy.patch
-          # Snell expects TUIC/Naive registrations. ShadowTLS and kcptun
-          # target transport files absent from the 26.12.22 source tree.
-          rm -f feeds/kiddin9/xray-core/patches/160-add-snell-proxy.patch
-          rm -f feeds/kiddin9/xray-core/patches/170-add-shadowtls-transport.patch
-          rm -f feeds/kiddin9/xray-core/patches/180-add-kcptun-transport.patch
-        fi
         make package/feeds/kiddin9/xray-core/prepare -j1 V=s
     - name: 编译固件
       working-directory: openwrt
