@@ -186,6 +186,7 @@ jobs:
         if [ "$version" = "26.12.22" ]; then
           rm -f feeds/kiddin9/xray-core/patches/120-restore-vmess-alterid-outbound.patch
           rm -f feeds/kiddin9/xray-core/patches/130-add-naive-proxy.patch
+          rm -f feeds/kiddin9/xray-core/patches/140-add-shadowsocksr-proxy.patch
         fi
         make package/feeds/kiddin9/xray-core/prepare -j1 V=s
     - name: 编译固件
