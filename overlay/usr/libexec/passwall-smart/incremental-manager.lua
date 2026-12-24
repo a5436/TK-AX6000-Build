@@ -50,7 +50,10 @@ local function core_owned(i, pid)
 end
 
 local function stop_core(i, pid)
-  if core_owned(i, pid) then os.execute("kill " .. pid .. " 2>/dev/null") end
+  if pid and pid:match("^%d+$") then
+    local rc = os.execute("/usr/libexec/passwall-smart/tk-deployment-budget slot-stop " .. i .. " " .. pid .. " 2>/dev/null")
+    if rc ~= 0 then io.stderr:write("Cannot stop managed Xray slot " .. i .. "\n") end
+  end
 end
 
 local function candidate_alive(i, pid, port)
@@ -353,19 +356,31 @@ local function recover_rows()
     if not match or row.match ~= match then row.match=false end
     row.devices[#row.devices+1]=b
   end
-  local changed=false
+  local changes, accepted = {}, {}
   for name,row in pairs(rows) do
-    if row.match and uci:set("passwall_smart", name, "node", row.match) then
-      changed=true
-      for _,b in ipairs(row.devices) do
-        bindings[#bindings+1] = {mac=b.mac,node=row.match,name=b.name,section=name,_slot=b.slot}
-      end
+    local expected = uci:get("passwall_smart",name,"node")
+    local unchanged = expected and expected ~= ""
+    for _,b in ipairs(row.devices) do
+      if b.node ~= expected then unchanged = false; break end
+    end
+    if row.match and unchanged then
+      changes[#changes+1] = {section=name,old=expected,new=row.match}
+      accepted[name] = row
     else
       io.stderr:write("No unique verified target for binding " .. name .. "; kept blocked\n")
     end
   end
-  if changed then
-    assert(uci:commit("passwall_smart"), "cannot save recovered bindings")
+  if #changes > 0 then
+    local payload = assert(json.stringify(changes))
+    assert(#payload <= 49152, "binding recovery batch exceeds limit")
+    local result = readcmd("printf '%s' " .. shquote(payload) ..
+      " | /usr/libexec/passwall-smart/tk-deployment-budget recover-bindings && echo ok")
+    assert(result == "ok", "cannot save recovered bindings")
+    for name,row in pairs(accepted) do
+      for _,b in ipairs(row.devices) do
+        bindings[#bindings+1] = {mac=b.mac,node=row.match,name=b.name,section=name,_slot=b.slot}
+      end
+    end
     -- The lock owner must re-read the committed UCI configuration before
     -- launching any workers or publishing rules for the recovered entries.
     if os.getenv("TK_APPLY_SNAPSHOT") then os.exit(76) end
@@ -941,10 +956,11 @@ for _,b in ipairs(bindings) do
         fail_reason = "xray rejected the config built from its node"; break
       end
       if not unchanged and not os.rename(staged,path) then fail_reason="cannot publish candidate config"; break end
-      local newpidfile = state .. "/" .. i .. ".newpid"
       writefile("/tmp/passwall-smart-inc-"..i..".log","")
-      os.execute("/usr/bin/xray run -c " .. shquote(path) .. " >/dev/null" .. " 2>&1 & echo $! >" .. shquote(newpidfile))
-      local newpid = readcmd("cat " .. shquote(newpidfile))
+      local newpid = readcmd("/usr/libexec/passwall-smart/tk-deployment-budget slot-start " .. i)
+      if not newpid or not newpid:match("^%d+$") then
+        fail_reason = "cannot start managed Xray process"; break
+      end
       local queued = queue_health({i=i, mac=b.mac, pid=newpid,
         oldpid=oldpid, port=port, node=b.node, relay=slot_relay, fingerprint=signature,
         health_port=health_port, dns_port=dns_port})

@@ -1,7 +1,10 @@
 mod apply_queue;
 mod bindings;
 mod node_validation;
+mod process_status;
 mod status_service;
+mod uci_recovery;
+mod web_save;
 
 use std::{fs, io};
 
@@ -64,6 +67,25 @@ fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("serve") => status_service::run(),
+        Some("recover-bindings") => uci_recovery::run(),
+        Some("stage-binding") => web_save::run(),
+        #[cfg(target_os = "linux")]
+        Some("slot-start") => {
+            let slot = numeric_argument(args.next())?;
+            println!("{}", process_status::start(slot)?);
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        Some("slot-stop") => process_status::stop(
+            numeric_argument(args.next())?,
+            numeric_argument(args.next())?,
+        ),
+        Some("slot-health") => {
+            if !process_status::check(&args.collect::<Vec<_>>()) {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Some("queue-apply") => {
             let code = apply_queue::run()?;
             if code != 0 {
@@ -91,4 +113,11 @@ fn main() -> io::Result<()> {
             "Unknown command",
         )),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn numeric_argument(value: Option<String>) -> io::Result<u32> {
+    value
+        .and_then(|raw| raw.parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid process argument"))
 }

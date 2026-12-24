@@ -400,10 +400,11 @@ checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 
 [[package]]
 name = "tk-ax6000"
-version = "2.0.0-alpha.2"
+version = "2.0.0"
 dependencies = [
  "async-stream",
  "axum",
+ "libc",
  "serde_json",
  "tokio",
 ]

@@ -216,9 +216,13 @@ jobs:
         trap 'rm -f "$image_root" "$image_listing"' EXIT
         tar -xOf "$image" sysupgrade-xiaomi_redmi-router-ax6000/root > "$image_root"
         unsquashfs -l "$image_root" > "$image_listing"
-        for path in usr/libexec/passwall-smart/tk-deployment-budget usr/bin/curl etc/init.d/tk-status www/luci-static/tk-dashboard/dashboard.js www/luci-static/tk-dashboard/dashboard.css usr/lib/lua/luci/view/tk_crossborder/dashboard.htm usr/lib/lua/luci/view/passwall/node_list/tab_header.htm usr/lib/lua/luci/view/passwall/node_list/node_list.htm usr/sbin/nginx usr/sbin/uwsgi etc/init.d/nginx etc/init.d/uwsgi etc/nginx/conf.d/luci.locations etc/uwsgi/vassals/luci-webui.ini etc/uci-defaults/98-tk-remote-management; do
+        for path in usr/libexec/passwall-smart/tk-deployment-budget usr/bin/curl usr/libexec/passwall-smart/stage-binding.lua usr/libexec/passwall-smart/slot-health usr/libexec/passwall-smart/queue-apply etc/init.d/tk-status www/luci-static/tk-dashboard/dashboard.js www/luci-static/tk-dashboard/dashboard.css usr/lib/lua/luci/view/tk_crossborder/dashboard.htm usr/lib/lua/luci/view/passwall/node_list/tab_header.htm usr/lib/lua/luci/view/passwall/node_list/node_list.htm usr/sbin/nginx usr/sbin/uwsgi etc/init.d/nginx etc/init.d/uwsgi etc/nginx/conf.d/luci.locations etc/uwsgi/vassals/luci-webui.ini etc/uci-defaults/98-tk-remote-management; do
           grep -Fxq "squashfs-root/$path" "$image_listing" ||
             { echo "::error::Required management file /$path missing from firmware"; exit 1; }
+        done
+        for path in usr/lib/lua/luci/controller/passwall_smart.lua usr/lib/lua/luci/model/cbi/passwall_smart/bindings.lua usr/lib/lua/luci/view/passwall/node_list/tab_header.htm usr/libexec/passwall-smart/stage-binding.lua usr/libexec/passwall-smart/incremental-manager.lua usr/libexec/passwall-smart/slot-health; do
+          unsquashfs -cat "$image_root" "$path" | cmp -s - "$GITHUB_WORKSPACE/overlay/$path" ||
+            { echo "::error::Firmware source mismatch for /$path"; exit 1; }
         done
         cp "$GITHUB_WORKSPACE/root-password.enc" .
         sha256sum * > TK跨境系统-SHA256SUMS.txt
@@ -241,7 +245,7 @@ jobs:
     - name: 上传固件
       uses: actions/upload-artifact@v4
       with:
-        name: TK-AX6000-2.0-alpha.2
+        name: TK-AX6000-2.0.0
         path: output/
         if-no-files-found: error
         retention-days: 30

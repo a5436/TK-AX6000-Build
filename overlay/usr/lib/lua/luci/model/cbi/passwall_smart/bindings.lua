@@ -196,6 +196,55 @@ macfilter.template = "passwall_smart/mac_filter"
 -- dropdown, which was unreadable at 40+ devices, and the stack does not run
 -- template scripts, so the filter has to be plain HTML. The labels come from
 -- DHCP leases, ARP and hostapd and can contain anything, so they are escaped.
+-- The binding fields share the same rpcd session as the original CBI form.
+-- Keep session credentials on stdin and let CBI apply the staged changes.
+local binding_fields = {name=true, mac=true, mac2=true, node=true}
+local function stage_binding(self, section, option, value)
+  local session = self.uci:get_session_id()
+  if type(session) ~= "string" then error("Binding request has no UCI session") end
+  local payload = assert(jsonc.stringify({session=session, section=section, option=option, value=value}))
+  local nixio = require "nixio"
+  local input, writer = nixio.pipe()
+  if not input or not writer then error("Cannot open binding save pipe") end
+  local pid = nixio.fork()
+  if pid == 0 then
+    writer:close()
+    nixio.dup(input, nixio.stdin)
+    input:close()
+    nixio.exec("/usr/libexec/passwall-smart/tk-deployment-budget", "stage-binding")
+    os.exit(127)
+  end
+  input:close()
+  if not pid then writer:close(); error("Cannot start binding save") end
+  local written = 0
+  while written < #payload do
+    local count = writer:write(payload:sub(written + 1))
+    if not count or count <= 0 then break end
+    written = written + count
+  end
+  writer:close()
+  local _, kind, code = nixio.waitpid(pid)
+  if written ~= #payload or kind ~= "exited" or code ~= 0 then
+    error("Cannot save binding field")
+  end
+  return true
+end
+
+function m.set(self, section, option, value)
+  if type(value) == "string" and binding_fields[option]
+     and self.uci:get(self.config, section) == "binding" then
+    return stage_binding(self, section, option, value)
+  end
+  return Map.set(self, section, option, value)
+end
+
+function m.del(self, section, option)
+  if binding_fields[option] and self.uci:get(self.config, section) == "binding" then
+    return stage_binding(self, section, option, nil)
+  end
+  return Map.del(self, section, option)
+end
+
 local hint_list = {}
 for address, label in pairs(hints) do hint_list[#hint_list + 1] = { mac = address, label = label } end
 table.sort(hint_list, function(a, b) return a.mac < b.mac end)
