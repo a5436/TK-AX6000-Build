@@ -293,6 +293,35 @@ local function parse_socks(line)
            password = password, remarks = remark, kind = kind }
 end
 
+function smart_quick_setup()
+  local _, session = require("luci.dispatcher").is_authenticated({
+    methods = { "cookie:sysauth_https", "cookie:sysauth_http" }
+  })
+  local token = http.formvalue("token")
+  local chunk = http.formvalue("chunk") or ""
+  local message
+  if http.getenv("REQUEST_METHOD") ~= "POST" or not session or not session.token or token ~= session.token then
+    message = "Session expired. Refresh the node list."
+  elseif http.formvalue("chunk_index") ~= "0" or http.formvalue("total_chunks") ~= "1" or #chunk > 131072 or chunk == "" then
+    message = "Invalid node import request"
+  else
+    local supported = { vless=true, vmess=true, ss=true, ssr=true, trojan=true, hysteria2=true, hy2=true, tuic=true, anytls=true }
+    for line in chunk:gmatch("[^\r\n]+") do
+      local protocol = line:match("^%s*([%w]+)://")
+      if not protocol or not supported[protocol:lower()] then
+        message = "Paste individual node share links. Subscription URLs are disabled."
+        break
+      end
+    end
+  end
+  if message then
+    http.prepare_content("application/json")
+    http.write_json({ code=0, data={ message=message } })
+    return
+  end
+  return call_passwall("quick_setup")
+end
+
 function socks_import()
   luci.template.render("passwall_smart/socks_import")
 end
@@ -427,7 +456,7 @@ function index()
       "copy_node", "link_add_node", "set_node", "reassign_group",
       "save_node_list_opt", "delete_select_nodes", "clear_all_nodes",
       "fetch_certsha256", "gen_client_config", "update_config",
-      "socks_import_run", "node_delete",
+      "socks_import_run", "node_delete", "quick_setup",
     }) do
       local target = (name == "socks_import_run" or name == "node_delete")
                      and name or ("smart_" .. name)

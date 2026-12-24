@@ -11,12 +11,20 @@ jobs:
     steps:
     - name: 检出配置
       uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Build TK dashboard
+      working-directory: tk2/ui
+      run: |
+        npm ci
+        npm run build
     - name: ARM64 Rust
       working-directory: tk2
       run: |
-        cargo test
+        cargo test --locked
         rustup target add aarch64-unknown-linux-musl
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld RUSTFLAGS='-C linker-flavor=ld.lld -C target-feature=+crt-static' cargo build --release --target aarch64-unknown-linux-musl
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld RUSTFLAGS='-C linker-flavor=ld.lld -C target-feature=+crt-static' cargo build --locked --release --target aarch64-unknown-linux-musl
     - name: 清理磁盘空间
       uses: jlumbroso/free-disk-space@main
       with:
@@ -208,7 +216,7 @@ jobs:
         trap 'rm -f "$image_root" "$image_listing"' EXIT
         tar -xOf "$image" sysupgrade-xiaomi_redmi-router-ax6000/root > "$image_root"
         unsquashfs -l "$image_root" > "$image_listing"
-        for path in usr/libexec/passwall-smart/tk-deployment-budget usr/sbin/nginx usr/sbin/uwsgi etc/init.d/nginx etc/init.d/uwsgi etc/nginx/conf.d/luci.locations etc/uwsgi/vassals/luci-webui.ini etc/uci-defaults/98-tk-remote-management; do
+        for path in usr/libexec/passwall-smart/tk-deployment-budget usr/bin/curl etc/init.d/tk-status www/luci-static/tk-dashboard/dashboard.js www/luci-static/tk-dashboard/dashboard.css usr/lib/lua/luci/view/tk_crossborder/dashboard.htm usr/lib/lua/luci/view/passwall/node_list/tab_header.htm usr/lib/lua/luci/view/passwall/node_list/node_list.htm usr/sbin/nginx usr/sbin/uwsgi etc/init.d/nginx etc/init.d/uwsgi etc/nginx/conf.d/luci.locations etc/uwsgi/vassals/luci-webui.ini etc/uci-defaults/98-tk-remote-management; do
           grep -Fxq "squashfs-root/$path" "$image_listing" ||
             { echo "::error::Required management file /$path missing from firmware"; exit 1; }
         done
@@ -233,7 +241,7 @@ jobs:
     - name: 上传固件
       uses: actions/upload-artifact@v4
       with:
-        name: TK-AX6000-2.0-alpha.1
+        name: TK-AX6000-2.0-alpha.2
         path: output/
         if-no-files-found: error
         retention-days: 30

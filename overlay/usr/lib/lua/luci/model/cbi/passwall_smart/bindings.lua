@@ -239,16 +239,18 @@ node:value("", translate("-- 未选择（该设备断网） --"))
 for _, item in ipairs(nodes) do node:value(item.id, item.label) end
 local function validate_selection(self,value,section)
   if not value or value=="" or m.uci:get("passwall_smart",section,self.option)==value then return value end
-  local n=m.uci:get_all("passwall",value)
-  if not n then return nil,"节点不存在，请重新选择" end
-  local proto=n.type=="Socks" and "socks" or n.protocol
-  if not proto or proto=="" then return nil,"节点缺少协议" end
-  if proto:sub(1,1)~="_" then
-    if not n.address or n.address=="" or n.address:find("[%s/%c]") then return nil,"节点地址无效" end
-    local port=tonumber(n.port)
-    if not port or port<1 or port>65535 or port%1~=0 then return nil,"节点端口应为 1–65535" end
-    if (proto=="vless" or proto=="vmess") and (not n.uuid or n.uuid=="") then return nil,"节点缺少用户 ID" end
-    if proto=="trojan" and (not n.password or n.password=="") then return nil,"节点缺少密码" end
+  local code = sys.exec("/usr/libexec/passwall-smart/tk-deployment-budget validate-node " ..
+    require("luci.util").shellquote(value) .. " 2>/dev/null"):match("^([a-z]+)%s*$")
+  if code ~= "ok" then
+    local errors = {
+      missing = "节点不存在，请重新选择",
+      protocol = "节点缺少协议",
+      address = "节点地址无效",
+      port = "节点端口应为 1–65535",
+      user = "节点缺少用户 ID",
+      password = "节点缺少密码"
+    }
+    return nil, errors[code] or "暂时无法校验节点，请重试"
   end
   return value
 end

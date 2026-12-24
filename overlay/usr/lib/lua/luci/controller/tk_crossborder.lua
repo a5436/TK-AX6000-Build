@@ -3,6 +3,7 @@ module("luci.controller.tk_crossborder", package.seeall)
 local http = require "luci.http"
 local jsonc = require "luci.jsonc"
 local ubus = require "ubus"
+local sys = require "luci.sys"
 
 -- The navigation is this application. LuCI resolves the admin tree through the
 -- root node, and that node must carry a non-empty title or every path under
@@ -35,6 +36,17 @@ function index()
   local overview = entry({"admin", "overview"}, view("tk/overview"), _("概览"), 1)
   overview.dependent = false
   overview.acl_depends = { "tk-crossborder" }
+  local dashboard = entry({"admin", "tk_dashboard"}, template("tk_crossborder/dashboard"), _("系统运行状态"), 9)
+  dashboard.acl_depends = { "tk-crossborder" }
+  local status = entry({"admin", "tk_dashboard", "status"}, call("rust_status"))
+  status.acl_depends = { "tk-crossborder" }
+  status.leaf = true
+  local events = entry({"admin", "tk_dashboard", "events"}, call("rust_status_events"))
+  events.acl_depends = { "tk-crossborder" }
+  events.leaf = true
+  local bindings = entry({"admin", "tk_dashboard", "bindings"}, call("rust_binding_summary"))
+  bindings.acl_depends = { "tk-crossborder" }
+  bindings.leaf = true
 
   -- 设备绑定 is the page people use, and 节点管理 is a second tab inside it. The
   -- theme draws that strip from the children of the node three levels deep
@@ -1801,4 +1813,65 @@ function tk_backup_restore()
     slot_configs = slots,
     auto_backup = auto,
   })
+end
+
+
+function rust_status()
+  local output = sys.exec("/usr/bin/curl -q -fsS --noproxy '*' --max-time 2 http://127.0.0.1:17626/api/status 2>/dev/null")
+  local ok, snapshot = pcall(jsonc.parse, output)
+  http.header("Cache-Control", "no-store")
+  http.prepare_content("application/json")
+  if not ok or type(snapshot) ~= "table" or type(snapshot.deploymentLimit) ~= "number" then
+    http.status(503, "Service Unavailable")
+    http.write("{}")
+    return
+  end
+  http.write(jsonc.stringify({ deploymentLimit = snapshot.deploymentLimit }))
+end
+
+function rust_status_events()
+  local pipe = io.popen("/usr/bin/curl -q -fsSN --noproxy '*' --max-time 13 http://127.0.0.1:17626/api/status/events 2>/dev/null", "r")
+  if not pipe then
+    http.status(503, "Service Unavailable")
+    return
+  end
+  local ok, err = pcall(function()
+    http.header("Cache-Control", "no-store")
+    http.header("X-Accel-Buffering", "no")
+    http.prepare_content("text/event-stream")
+    http.write("retry: 2000\n\n")
+    local event, data
+    for line in pipe:lines() do
+      if line == "" then
+        if event == "status" and data then
+          local parsed, snapshot = pcall(jsonc.parse, data)
+          if parsed and type(snapshot) == "table" and type(snapshot.deploymentLimit) == "number" then
+            http.write("event: status\ndata: " ..
+              jsonc.stringify({ deploymentLimit = snapshot.deploymentLimit }) .. "\n\n")
+          end
+        elseif event == "unavailable" then
+          http.write("event: unavailable\ndata: {}\n\n")
+        end
+        event, data = nil, nil
+      else
+        event = line:match("^event: ([a-z]+)$") or event
+        data = line:match("^data: (.+)$") or data
+      end
+    end
+  end)
+  pipe:close()
+  if not ok then error(err) end
+end
+
+function rust_binding_summary()
+  local raw = sys.exec("/usr/libexec/passwall-smart/tk-deployment-budget bindings-check 2>/dev/null")
+  local ok, summary = pcall(jsonc.parse, raw)
+  http.header("Cache-Control", "no-store")
+  http.prepare_content("application/json")
+  if not ok or type(summary) ~= "table" or type(summary.boundRules) ~= "number" then
+    http.status(503, "Service Unavailable")
+    http.write("{}")
+    return
+  end
+  http.write(jsonc.stringify(summary))
 end

@@ -1,3 +1,8 @@
+mod apply_queue;
+mod bindings;
+mod node_validation;
+mod status_service;
+
 use std::{fs, io};
 
 const KIB_PER_MIB: u64 = 1024;
@@ -22,18 +27,21 @@ fn memory_value(info: &str, field: &str) -> io::Result<u64> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("Missing {field}")))
 }
 
-fn main() -> io::Result<()> {
+fn read_deployment_limit() -> io::Result<u8> {
     let info = fs::read_to_string("/proc/meminfo")?;
     let total = memory_value(&info, "MemTotal:")?;
     let available = memory_value(&info, "MemAvailable:")?;
     let load = fs::read_to_string("/proc/loadavg")?;
-    let load = load.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(f64::INFINITY);
+    let load = load
+        .split_whitespace()
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(f64::INFINITY);
     let pool = std::path::Path::new("/var/run/passwall-smart-probe");
     let cpu_high = fs::metadata(pool.join("cpu-high")).is_ok_and(|m| m.len() > 0);
-    let pressure = available.saturating_mul(20) < total.saturating_mul(3)
-        && pool.join("pressure").exists();
-    println!("{}", deployment_limit(total, available, load, cpu_high, pressure));
-    Ok(())
+    let pressure =
+        available.saturating_mul(20) < total.saturating_mul(3) && pool.join("pressure").exists();
+    Ok(deployment_limit(total, available, load, cpu_high, pressure))
 }
 
 #[cfg(test)]
@@ -49,5 +57,38 @@ mod tests {
         assert_eq!(deployment_limit(total, 786432, 1.0, true, false), 4);
         assert_eq!(deployment_limit(total, 200000, 1.0, false, false), 1);
         assert_eq!(deployment_limit(total, 300000, 1.0, false, true), 1);
+    }
+}
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("serve") => status_service::run(),
+        Some("queue-apply") => {
+            let code = apply_queue::run()?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Some("validate-node") => {
+            let id = args
+                .next()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing node ID"))?;
+            println!("{}", node_validation::validate_selection(&id)?);
+            Ok(())
+        }
+        Some("bindings-check") => {
+            println!("{}", bindings::read_summary()?);
+            Ok(())
+        }
+        None => {
+            println!("{}", read_deployment_limit()?);
+            Ok(())
+        }
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Unknown command",
+        )),
     }
 }

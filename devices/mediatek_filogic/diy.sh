@@ -31,6 +31,8 @@ awk -F: '
 # TK跨境系统 root filesystem overlay (contains no user nodes, MACs or credentials)
 mkdir -p files
 cp -a ../overlay/. files/
+install -d files/www/luci-static/tk-dashboard
+install -m 0644 ../tk2/ui/dist/dashboard.{css,js} files/www/luci-static/tk-dashboard/
 chmod 0755 files/etc/init.d/* files/etc/uci-defaults/*
 install -m 0755 ../tk2/target/aarch64-unknown-linux-musl/release/tk-ax6000 files/usr/libexec/passwall-smart/tk-deployment-budget
 chmod 0755 files/etc/uci-defaults/99-tk-crossborder files/etc/init.d/passwall-smart-incremental files/etc/init.d/tk-wifi-default files/usr/libexec/passwall-smart/*

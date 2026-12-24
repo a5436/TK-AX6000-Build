@@ -83,6 +83,8 @@ uci -q commit dropbear
 chmod +x /etc/init.d/tk-bound-guard /etc/init.d/passwall-smart-incremental /usr/libexec/passwall-smart/* 2>/dev/null
 /etc/init.d/tk-bound-guard enable
 /etc/init.d/tk-events enable
+/etc/init.d/tk-status enable
+/etc/init.d/tk-status start
 /etc/init.d/tk-relay-auto enable
 # Newly enabled rc.d links may not be part of the current boot's shell glob.
 /usr/libexec/passwall-smart/wifi-killswitch --early || logger -t tk-guard "First boot protection needs repair"
