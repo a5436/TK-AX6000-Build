@@ -36,7 +36,7 @@ function index()
   local overview = entry({"admin", "overview"}, view("tk/overview"), _("概览"), 1)
   overview.dependent = false
   overview.acl_depends = { "tk-crossborder" }
-  local dashboard = entry({"admin", "tk_dashboard"}, template("tk_crossborder/dashboard"), _("系统运行状态"), 9)
+  local dashboard = entry({"admin", "tk_dashboard"}, template("tk_crossborder/dashboard"), nil)
   dashboard.acl_depends = { "tk-crossborder" }
   local status = entry({"admin", "tk_dashboard", "status"}, call("rust_status"))
   status.acl_depends = { "tk-crossborder" }

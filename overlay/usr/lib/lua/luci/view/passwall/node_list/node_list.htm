@@ -1,11 +1,121 @@
 <%
 local map = self.map
+local tk_list = luci.dispatcher.context.requestpath[2] == "phone"
 local api = map.api
 local appname = map.config
 local is_js_luci = api.is_js_luci()
 local section_tag = is_js_luci and "div" or "fieldset"
 local global_enabled = map:get("@global[0]", "enabled") == "1"
 -%>
+<% if tk_list then %>
+<style id="tk-node-layout">
+#cbi-passwall .pw-modal-mask:not(.is-open),
+#cbi-passwall .pw-side-drawer-mask:not(.is-open),
+#cbi-passwall .pw-batch-float-bar:not(.is-visible) {
+	display: none !important;
+}
+#cbi-passwall .pw-modal-mask.is-open,
+#cbi-passwall .pw-side-drawer-mask.is-open {
+	position: fixed;
+	inset: 0;
+	z-index: 10050;
+	display: flex !important;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	background: rgba(5, 10, 18, .7);
+}
+#cbi-passwall .pw-modal-card,
+#cbi-passwall .pw-side-drawer-mask > div {
+	max-width: 100%;
+	max-height: 90vh;
+	overflow: auto;
+	margin: 0 !important;
+	padding: 16px !important;
+	background: #1b222e !important;
+	border: 1px solid #344256;
+	border-radius: 12px;
+}
+#cbi-passwall .pw-modal-footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 12px;
+}
+#cbi-passwall #add_link_div :is(.pw-cbi-fullwidth, .pw-cbi-fullwidth-inner, #nodes_link) {
+	display: block;
+	width: 100% !important;
+	box-sizing: border-box;
+}
+#cbi-passwall .pw-nl-toggles .pw-inline-check {
+	display: inline-flex !important;
+	align-items: center;
+	gap: 6px;
+	white-space: nowrap;
+}
+
+#cbi-passwall #pw_nodemgr_tabs{display:none!important}
+#cbi-passwall #pw_nodelist_toolbar{
+background:#1b222e!important;border:1px solid #303c4e!important;border-radius:12px!important;
+margin:0 0 12px!important;padding:0!important;box-shadow:none!important;container-type:inline-size}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar{
+display:flex!important;flex-flow:row wrap!important;align-items:center!important;justify-content:center!important;
+gap:10px 8px!important;padding:14px 16px!important;margin:0!important;background:transparent!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns{display:contents!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>.cbi-button{
+margin:0!important;height:36px!important;min-height:36px!important;padding:0 12px!important;
+font-size:14px!important;line-height:34px!important;border-radius:7px!important;width:auto!important;max-width:100%!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>[id^=batch_]{
+background:#213645!important;color:#8be4ee!important;border:1px solid #345767!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>[id^=batch_]:hover{background:#2b495e!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>.cbi-button-remove{order:0;background:#32242e!important;color:#ffa4ae!important;border-color:#63404e!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>.cbi-button-remove:hover{background:#562c39!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-nl-toggles{
+order:3;margin:0 6px 0 auto!important;padding:0!important;gap:14px!important;background:none!important;border:0!important;
+display:flex!important;align-items:center!important;box-shadow:none!important;color:#c6d6ec!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>[name="cbi.apply"]{order:0}
+#cbi-passwall #pw_nodelist_toolbar .pw-inline-check label{cursor:pointer}
+#cbi-passwall #pw_nodelist_toolbar .pw-inline-check>label{margin:0!important;font-size:13px!important}
+@container (min-width:881px) and (max-width:1340px){
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>.cbi-button{padding:0 7px!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar{column-gap:6px!important;padding:12px!important}
+}
+@container (max-width:1190px){
+#cbi-passwall #pw_nodelist_toolbar .pw-nl-toggles{margin:0!important;order:3;margin-left:0!important}
+
+
+}
+@container (max-width:880px){
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar:after{display:none!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-nl-toggles{order:3;margin-left:0!important}
+}
+@container (max-width:560px){
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar{padding:12px!important;gap:8px!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>.cbi-button{flex:1 1 42%!important;padding:0 5px!important}
+#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>#select_all_btn,#cbi-passwall #pw_nodelist_toolbar .pw-toolbar-btns>[onclick*="add_link"],#cbi-passwall #pw_nodelist_toolbar .pw-nl-toggles{flex-basis:100%!important;justify-content:center!important}
+}
+#cbi-passwall #node_list .tk-node-filter-row{flex-wrap:wrap!important;align-items:center!important}
+#cbi-passwall #node_list .tk-node-filter-row>.pw-nl-toggles{
+ display:flex!important;align-items:center!important;justify-content:center!important;gap:16px!important;order:99!important;
+ margin:0 6px 0 auto!important;padding:0!important;border:none!important;background:transparent!important;box-shadow:none!important;flex-shrink:0}
+#cbi-passwall #node_list .pw-inline-check>label{font-size:13px!important;cursor:pointer;margin:0!important;color:#c6d6ec!important}
+@media(max-width:1180px){#cbi-passwall #node_list .tk-node-filter-row>.pw-nl-toggles{flex-basis:100%!important;margin:0!important}}
+</style><script>
+document.addEventListener("DOMContentLoaded",function(){
+  var switches=document.querySelector("#pw_nodelist_toolbar .pw-nl-toggles");
+  var list=document.getElementById("node_list");
+  if(!switches || !list) return;
+  var origin=switches.parentNode;
+  function place(){
+    var target=list.querySelector(".tk-node-filter-row") || origin;
+    if(switches.parentNode!==target) target.appendChild(switches);
+  }
+  place();
+  new MutationObserver(place).observe(list,{childList:true,subtree:true});
+});
+</script>
+<% end %>
+
 <script src="<%=resource%>/view/<%=appname%>/Sortable.min.js?v=26.12.13"></script>
 <script src="<%=resource%>/view/<%=appname%>/node_list_sort.js?v=<%=pcdata(api.get_version())%>"></script>
 
@@ -1400,7 +1510,7 @@ tr.pw-row-hidden {
 		add_link_div.open();
 	};
 
-	const add_link_div = {
+	window.add_link_div = {
 		open() {
 			if (typeof window.pwSyncNativeTheme === "function") window.pwSyncNativeTheme();
 			const wrap = document.getElementById("add_link_modal_mask");
@@ -1632,7 +1742,7 @@ tr.pw-row-hidden {
 		}
 	};
 
-	const reassign_group_div = {
+	window.reassign_group_div = {
 		open() {
 			const ids = [];
 			const visibleContainer = document.querySelector('#cbi-<%=appname%>-nodes > .cbi-tabcontainer[style*="display:block"], #cbi-<%=appname%>-nodes > .cbi-tabcontainer[style*="display: block"]');
@@ -1697,7 +1807,7 @@ tr.pw-row-hidden {
 
 	window._pwNodeListGlobalEnabled = <%=global_enabled and "true" or "false"%>;
 
-	const dup_nodes_div = {
+	window.dup_nodes_div = {
 		open() {
 			if (typeof window.pwSyncNativeTheme === "function") window.pwSyncNativeTheme();
 			const wrap = document.getElementById("dup_nodes_modal_mask");
@@ -1759,7 +1869,7 @@ tr.pw-row-hidden {
 		}
 	};
 
-	const set_node_div = {
+	window.set_node_div = {
 		section: '',
 		open(cbi_id, protocol) {
 			this.section = cbi_id;
@@ -1803,29 +1913,29 @@ tr.pw-row-hidden {
 		<div class="pw-toolbar-btns">
 			<input class="btn cbi-button cbi-button-add" type="button" onclick="node_action('add')" value="<%:Add%>" />
 			<input class="btn cbi-button cbi-button-add" type="button" onclick="add_link_div.open()" value="<%:Add the node via the link%>" />
-			<input class="btn cbi-button cbi-button-apply" type="button" id="batch_tcping_btn" onclick="tcping_visible_nodes(this)" value="<%:Batch TCPing%>" />
-			<input class="btn cbi-button cbi-button-apply" type="button" id="batch_urltest_btn" onclick="urltest_visible_nodes(this)" value="<%:Batch URL Test%>" />
+			<input class="btn cbi-button cbi-button-apply" type="button" id="batch_tcping_btn" onclick="tcping_visible_nodes(this)" value="批量 TCPing" />
+			<input class="btn cbi-button cbi-button-apply" type="button" id="batch_urltest_btn" onclick="urltest_visible_nodes(this)" value="批量真连接测速" />
 			<input class="btn cbi-button cbi-button-remove" type="button" onclick="node_action('del_all')" value="<%:Clear all nodes%>" />
 			<input class="btn cbi-button cbi-button-remove" type="button" onclick="delete_select_nodes()" value="<%:Delete select nodes%>" />
 			<input class="btn cbi-button cbi-button-edit" type="button" id="select_all_btn" onclick="checked_all_node(this)" value="<%:Select all%>" />
 			<input class="btn cbi-button cbi-button-edit" type="button" onclick="reassign_group_div.open()" value="<%:Reassign Group%>" />
-			<input class="btn cbi-button cbi-button-neutral" type="button" onclick="dup_nodes_div.open()" value="<%:Deduplicate Nodes%>" />
+			<input class="btn cbi-button cbi-button-neutral" type="button" onclick="dup_nodes_div.open()" value="清理重复" />
 			<button class="btn cbi-button cbi-button-apply" type="submit" name="cbi.apply" value="1"><%:Save & Apply%></button>
 		</div>
 		<span class="pw-nl-toggles">
-			<span class="pw-inline-check" title="<%:Automatically test TCPing on page load (cached for 2.5m; uncheck for large node lists)%>">
+			<span class="pw-inline-check" title="打开页面时自动检测 TCPing">
 				<span class="cbi-checkbox">
 					<input class="cbi-input-checkbox" type="checkbox" id="pw_toggle_auto_tcping" onchange="toggle_auto_tcping(this)" />
 					<label for="pw_toggle_auto_tcping"></label>
 				</span>
-				<label for="pw_toggle_auto_tcping"><%:Auto TCPing%></label>
+				<label for="pw_toggle_auto_tcping">自动 TCPing</label>
 			</span>
-			<span class="pw-inline-check" title="<%:Temporarily display server address and port below node remarks%>">
+			<span class="pw-inline-check" title="在备注下方显示服务器地址和端口">
 				<span class="cbi-checkbox">
 					<input class="cbi-input-checkbox" type="checkbox" id="pw_toggle_show_addr" onchange="toggle_show_node_addr(this)" />
 					<label for="pw_toggle_show_addr"></label>
 				</span>
-				<label for="pw_toggle_show_addr"><%:Show Address%></label>
+				<label for="pw_toggle_show_addr">显示地址</label>
 			</span>
 		</span>
 	</div>
@@ -2275,6 +2385,9 @@ tr.pw-row-hidden {
 		}
 	};
 
+	<% if tk_list then %>
+	window.pwNodeMgrActiveTab = "list";
+	<% end %>
 	if (window.pwNodeMgrActiveTab === "list") {
 		window.pwEnsureNodeListLoaded();
 	}
@@ -2304,14 +2417,14 @@ tr.pw-row-hidden {
 		<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px 0 16px;">
 			<h3 style="margin:0 !important;padding:0 !important;border:none !important;">导入节点分享链接</h3>
 			<label class="btn cbi-button cbi-button-neutral" style="margin:0 !important;padding:2px 10px;font-size:12px;cursor:pointer;">
-				📂 <%:Load File%>
+				📂 选择文件
 				<input type="file" accept=".yaml,.yml,.json,.txt,.conf" style="display:none;" onchange="if(this.files&&this.files[0])add_link_div.loadFile(this.files[0]);this.value='';" />
 			</label>
 		</div>
 		<div class="cbi-section-node pw-pad-node">
 			<div class="cbi-value pw-cbi-fullwidth">
 				<div class="pw-cbi-fullwidth-inner">
-					<textarea id="nodes_link" class="cbi-input-textarea" rows="7" oninput="add_link_div.schedulePreview()" placeholder="https://example.com/sub?token=...#Airport&#10;clash://install-config?url=... / sing-box://import-remote-profile?url=...&#10;vless://uuid@server:443?...#HK-01 (or drag & drop Clash YAML / Sing-Box JSON)"></textarea>
+					<textarea id="nodes_link" class="cbi-input-textarea" rows="7" oninput="add_link_div.schedulePreview()" placeholder="每行一个节点链接，支持 SOCKS5、VLESS 等协议"></textarea>
 					<div id="pw_omni_preview_bar" style="display:none;margin-top:7px;padding:6px 10px;border-radius:7px;border:1px solid rgba(127,127,127,0.22);background:rgba(127,127,127,0.05);font-size:12px;"></div>
 					<div class="cbi-value-description" style="margin-top:6px;">请粘贴节点分享链接，每行一条。支持 SOCKS5。</div>
 				</div>
@@ -2332,7 +2445,7 @@ tr.pw-row-hidden {
 			</div>
 			<div class="pw-modal-footer">
 				<input class="btn cbi-button cbi-button-neutral" type="button" onclick="add_link_div.close()" value="<%:Close%>" />
-				<input class="btn cbi-button cbi-button-add" type="button" onclick="add_link_div.add_node()" value="<%:Import%>" />
+				<input class="btn cbi-button cbi-button-add" type="button" onclick="add_link_div.add_node()" value="导入" />
 			</div>
 		</div>
 	</div>
@@ -2385,7 +2498,7 @@ tr.pw-row-hidden {
 
 <div id="dup_nodes_modal_mask" class="pw-modal-mask" onclick="if(event.target===this)dup_nodes_div.close();">
 	<div class="cbi-section pw-modal-card" role="dialog" aria-modal="true" style="width:min(560px,95vw);">
-		<h3><%:Deduplicate Nodes%></h3>
+		<h3>清理重复</h3>
 		<div class="cbi-section-node pw-pad-node">
 			<div id="dup_nodes_modal_body"></div>
 			<div class="pw-modal-footer" style="margin-top:12px;">
@@ -2398,8 +2511,8 @@ tr.pw-row-hidden {
 
 <div id="pw_batch_float_bar" class="pw-batch-float-bar">
 	<span style="font-weight:700;white-space:nowrap;">✓ <%:Selected%> <span id="pw_batch_sel_cnt">0</span> <%:nodes%></span>
-	<button type="button" class="btn cbi-button cbi-button-apply" style="padding:2px 10px;font-size:12px;" onclick="urltest_visible_nodes(document.getElementById('batch_urltest_btn')||this)"><%:Batch URL Test%></button>
-	<button type="button" class="btn cbi-button cbi-button-apply" style="padding:2px 10px;font-size:12px;" onclick="tcping_visible_nodes(document.getElementById('batch_tcping_btn')||this)"><%:Batch TCPing%></button>
+	<button type="button" class="btn cbi-button cbi-button-apply" style="padding:2px 10px;font-size:12px;" onclick="urltest_visible_nodes(document.getElementById('batch_urltest_btn')||this)">批量真连接测速</button>
+	<button type="button" class="btn cbi-button cbi-button-apply" style="padding:2px 10px;font-size:12px;" onclick="tcping_visible_nodes(document.getElementById('batch_tcping_btn')||this)">批量 TCPing</button>
 	<button type="button" class="btn cbi-button cbi-button-edit" style="padding:2px 10px;font-size:12px;" onclick="reassign_group_div.open()"><%:Reassign Group%></button>
 	<button type="button" class="btn cbi-button cbi-button-remove" style="padding:2px 10px;font-size:12px;" onclick="delete_select_nodes()"><%:Delete%></button>
 	<button type="button" class="btn cbi-button cbi-button-neutral" style="padding:2px 9px;font-size:12px;" onclick="dechecked_all_node()">✕</button>
