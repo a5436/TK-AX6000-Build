@@ -702,10 +702,11 @@ tr.pw-row-hidden {
 				window.location.href = '<%=api.url("copy_node")%>' + "?section=" + cbi_id;
 				break;
 			case "edit":
-				if (typeof window.pwOpenNodeQuickDrawer === "function") {
+				if (!document.getElementById("tk-socks-import-entry") && typeof window.pwOpenNodeQuickDrawer === "function") {
 					window.pwOpenNodeQuickDrawer(cbi_id);
 				} else {
-					window.location.href = '<%=api.url("node_config")%>/' + cbi_id;
+					window.pwSaveNodeListReturnState && window.pwSaveNodeListReturnState(cbi_id);
+					window.location.href = '<%=api.url("node_config")%>/' + encodeURIComponent(cbi_id);
 				}
 				break;
 			case "del":
@@ -743,7 +744,10 @@ tr.pw-row-hidden {
 				}
 				break;
 			case "del_all":
-				if (typeof window.pwConfirmModal === "function") {
+				if (document.getElementById("tk-socks-import-entry")) {
+					if (!confirm("清空所有节点？使用这些节点的绑定设备会断网。")) return;
+					window.location.href = '<%=api.url("clear_all_nodes")%>';
+				} else if (typeof window.pwConfirmModal === "function") {
 					window.pwConfirmModal({
 						title: "<%:Clear all nodes%>",
 						message: "<%:Are you sure to clear all nodes?%> (<%:A local safety snapshot will be saved automatically before clearing.%>)",
@@ -1414,10 +1418,8 @@ tr.pw-row-hidden {
 		const container = document.getElementById(div_id);
 		if (!container || container._group_ready || container._group_loading) return;
 		const tabs = document.querySelector("#node_list .cbi-tabmenu");
-		if (!tabs) {
-			setTimeout(() => init_group_dropdown(div_id), 50);
-			return;
-		}
+		// Empty lists have no group tabs. The default input already works.
+		if (!tabs) return;
 
 		const choices = { "default": "<%:default%>" };
 		const groups = ["default"];
@@ -1542,6 +1544,7 @@ tr.pw-row-hidden {
 			reader.readAsText(file);
 		},
 		schedulePreview() {
+			if (document.getElementById("tk-socks-import-entry")) return;
 			if (pwOmniTimer) clearTimeout(pwOmniTimer);
 			pwOmniTimer = setTimeout(function() { add_link_div.runPreview(); }, 220);
 		},
@@ -1596,8 +1599,9 @@ tr.pw-row-hidden {
 					alert('请粘贴节点分享链接。订阅地址不在此导入。');
 					return;
 				}
+				const selectedGroup = get_group_value("addlink_group_custom");
 				this.close();
-				this.ajax_add_node(links.join('\n'), 'default');
+				this.ajax_add_node(links.join('\n'), selectedGroup);
 				return;
 			}
 			let nodes_link = document.getElementById("nodes_link").value.replace(/\r\n|\r/g, "\n").trim();
@@ -1708,6 +1712,17 @@ tr.pw-row-hidden {
 							alert((res && res.data && res.data.message) ? res.data.message : "<%:Error%>");
 							return;
 						}
+						if (tkEntry) {
+							dom.replaceChildren();
+							dom.classList.remove("is-open");
+							const imported = res.data && res.data.count;
+							if (typeof imported === "number" && imported < link.split("\n").length) {
+								alert("实际新增 " + imported + " 个节点，请核对其余链接。");
+							}
+							document.getElementById("nodes_link").value = "";
+							window.pwRefreshNodeListInPlace(group);
+							return;
+						}
 						currentChunk++;
 						if (currentChunk < totalChunks) {
 							sendNextChunk();
@@ -1735,7 +1750,7 @@ tr.pw-row-hidden {
 					.catch(function() {
 						dom.innerHTML = '';
 						dom.classList.remove('is-open');
-						alert("<%:Network Error%>");
+						alert("未收到导入结果，请刷新列表核对后再试。");
 					});
 			}
 			sendNextChunk();
@@ -1919,7 +1934,9 @@ tr.pw-row-hidden {
 			<input class="btn cbi-button cbi-button-remove" type="button" onclick="delete_select_nodes()" value="<%:Delete select nodes%>" />
 			<input class="btn cbi-button cbi-button-edit" type="button" id="select_all_btn" onclick="checked_all_node(this)" value="<%:Select all%>" />
 			<input class="btn cbi-button cbi-button-edit" type="button" onclick="reassign_group_div.open()" value="<%:Reassign Group%>" />
+			<% if not tk_list then %>
 			<input class="btn cbi-button cbi-button-neutral" type="button" onclick="dup_nodes_div.open()" value="清理重复" />
+			<% end %>
 			<button class="btn cbi-button cbi-button-apply" type="submit" name="cbi.apply" value="1"><%:Save & Apply%></button>
 		</div>
 		<span class="pw-nl-toggles">

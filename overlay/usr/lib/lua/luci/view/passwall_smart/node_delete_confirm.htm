@@ -30,8 +30,6 @@ form:has(#tk-socks-import-entry) > .cbi-page-actions,
 	window.node_action = function (action, cbi_id, extra) {
 		if (action === 'del' && !confirm('删除这个节点？\n\n正在使用它的设备会因为没有可用节点而断网，可以在“设备绑定”里重新选择节点。'))
 			return;
-		if (action === 'del_all' && !confirm('清空所有节点？\n\n所有正在使用节点的设备都会断网。'))
-			return;
 		return original(action, cbi_id, extra);
 	};
 })();

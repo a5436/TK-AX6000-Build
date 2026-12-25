@@ -294,35 +294,6 @@ local function parse_socks(line)
            password = password, remarks = remark, kind = kind }
 end
 
-function smart_quick_setup()
-  local _, session = require("luci.dispatcher").is_authenticated({
-    methods = { "cookie:sysauth_https", "cookie:sysauth_http" }
-  })
-  local token = http.formvalue("token")
-  local chunk = http.formvalue("chunk") or ""
-  local message
-  if http.getenv("REQUEST_METHOD") ~= "POST" or not session or not session.token or token ~= session.token then
-    message = "Session expired. Refresh the node list."
-  elseif http.formvalue("chunk_index") ~= "0" or http.formvalue("total_chunks") ~= "1" or #chunk > 131072 or chunk == "" then
-    message = "Invalid node import request"
-  else
-    local supported = { vless=true, vmess=true, ss=true, ssr=true, trojan=true, hysteria2=true, hy2=true, tuic=true, anytls=true }
-    for line in chunk:gmatch("[^\r\n]+") do
-      local protocol = line:match("^%s*([%w]+)://")
-      if not protocol or not supported[protocol:lower()] then
-        message = "Paste individual node share links. Subscription URLs are disabled."
-        break
-      end
-    end
-  end
-  if message then
-    http.prepare_content("application/json")
-    http.write(require("luci.jsonc").stringify({ code=0, data={ message=message } }))
-    return
-  end
-  return call_passwall("quick_setup")
-end
-
 function socks_import()
   luci.template.render("passwall_smart/socks_import")
 end
@@ -351,6 +322,88 @@ local function vue_node_lock()
   local lock = require("nixio").open("/var/lock/tk-vue-nodes.lock", "w", "600")
   if lock and lock:lock("tlock") then return lock end
   if lock then lock:close() end
+end
+
+local function node_ids()
+  local result = util.ubus("uci", "get", {config="passwall", type="nodes"})
+  return result and result.values
+end
+
+-- Older PassWall reads manual imports from a fixed file and returns no JSON.
+-- Serialize this path with the node editor and verify the committed sections.
+local function legacy_link_import(chunk, group)
+  local before = node_ids()
+  if not before then return 0, "读取节点列表失败" end
+  local nixio = require "nixio"
+  local path = "/tmp/links.conf"
+  local file = nixio.open(path, nixio.open_flags("wronly", "creat", "excl"), "600")
+  if not file then return 0, "导入文件正在使用，请稍后再试" end
+  local ok, status = pcall(function()
+    local offset = 0
+    while offset < #chunk do
+      local written = file:write(chunk, offset)
+      if not written or written <= 0 then return 1 end
+      offset = offset + written
+    end
+    file:close()
+    file = nil
+    return require("luci.sys").call("lua /usr/share/passwall/subscribe.lua add " ..
+      util.shellquote(group) .. " >/dev/null 2>&1")
+  end)
+  if file then file:close() end
+  os.remove(path)
+  local after = node_ids()
+  if not after then return 0, "请刷新列表核对导入结果" end
+  local added = 0
+  for id in pairs(after) do
+    if not before[id] then added = added + 1 end
+  end
+  if added > 0 then return added end
+  if not ok or status ~= 0 then return 0, "节点解析程序执行失败" end
+  return 0, "未新增节点，请检查分享链接和协议"
+end
+
+function smart_quick_setup()
+  local sid = vue_node_session()
+  local chunk = http.formvalue("chunk") or ""
+  local message
+  if not sid then
+    message = "Session expired. Refresh the node list."
+  elseif http.formvalue("chunk_index") ~= "0" or http.formvalue("total_chunks") ~= "1" or #chunk > 131072 or chunk == "" then
+    message = "Invalid node import request"
+  else
+    local supported = { vless=true, vmess=true, ss=true, ssr=true, trojan=true, hysteria2=true, hy2=true, tuic=true, anytls=true }
+    for line in chunk:gmatch("[^\r\n]+") do
+      local protocol = line:match("^%s*([%w]+)://")
+      if not protocol or not supported[protocol:lower()] then
+        message = "Paste individual node share links. Subscription URLs are disabled."
+        break
+      end
+    end
+  end
+  local function reply(count, reason)
+    return vue_node_reply(200, {code=count > 0 and 1 or 0, data={count=count, message=reason}})
+  end
+  if message then return reply(0, message) end
+  local group = http.formvalue("group") or "default"
+  if group == "" then group = "default" end
+  if #group > 128 or group:find("[%c]") then return reply(0, "分组名称无效") end
+  if type(require("luci.controller.passwall").quick_setup) == "function" then
+    return call_passwall("quick_setup")
+  end
+  local lock = vue_node_lock()
+  if not lock then return reply(0, "正在修改节点，请稍后重试") end
+  local cursor = uci.cursor()
+  cursor:set_session_id(sid)
+  local pending = cursor:changes("passwall")
+  if type(pending) ~= "table" or next(pending) then
+    lock:close()
+    return reply(0, "请先保存并应用节点改动")
+  end
+  local ok, count, reason = pcall(legacy_link_import, chunk, group)
+  lock:close()
+  if not ok then return reply(0, "导入失败，请刷新列表核对结果") end
+  return reply(count, reason)
 end
 
 local xray_advanced = {
