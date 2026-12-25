@@ -84,16 +84,21 @@ test_path() {
    [ "$answer" = 0 ] || return 2
  fi
  i=1
+ verified=0
  while [ "$i" -le "$count" ]; do
    stable && kill -0 "$child" 2>/dev/null || return 2
    if [ "$2" = old ] && [ $((i%3)) = 0 ]; then old_down || return 2; fi
-  verify "$((26000+i))"; answer=$?
+   verify "$((26000+i))"; answer=$?
    if [ "$2" = old ]; then
      [ "$answer" = 1 ] || return 2
-   elif [ "$answer" = 0 ]; then return 0; fi
+   else
+     [ "$answer" = 0 ] || return 2
+   fi
+   verified=$((verified+1))
    i=$((i+1))
  done
- [ "$2" = old ] && kill -0 "$child" 2>/dev/null
+ kill -0 "$child" 2>/dev/null &&
+   "$C/tk-deployment-budget" relay-paths-verified "$2" "$count" "$verified"
 }
 test_run() {
  test_path "$1" "$2"
@@ -102,9 +107,80 @@ test_run() {
  return "$result"
 }
 eligible() {
- [ "$1" -ge 180 ] && [ "$2" -ge "$3" ] && [ "$2" -ge "$4" ]
+ "$C/tk-deployment-budget" relay-eligible "$1" "$2" "$3" "$4"
+}
+set_relay() {
+ rm -f "$D/uci/passwall_smart"
+ uci -q -P "$D/uci" set "passwall_smart.relay.preproxy_node=$1" &&
+   uci -q -P "$D/uci" commit passwall_smart &&
+   [ "$(uci -q get passwall_smart.relay.preproxy_node)" = "$1" ]
+}
+finish_switch() {
+ local previous candidate expected extra rc failed decision
+ if ! read -r previous candidate expected extra < "$D/switch"; then
+   note unknown
+   return 1
+ fi
+ case "$previous:$candidate" in *[!A-Za-z0-9_:-]*|:*|*:) note unknown; return 1 ;; esac
+ [ -n "$expected" ] && [ -z "$extra" ] || { note unknown; return 1; }
+ rev="$expected"
+ if [ "$(revision)" != "$expected" ] ||
+    [ "$(uci -q get passwall_smart.relay.preproxy_node)" != "$candidate" ]; then
+   rm -f "$D/switch"
+   note changed
+   return 1
+ fi
+ stable || { note deferred; return 1; }
+ note applying
+ rc=0
+ "$C/incremental-apply" 9>&- </dev/null >/dev/null 2>&1 || rc=$?
+ failed=0
+ [ ! -s "$S/failed" ] || failed=1
+ decision="$("$C/tk-deployment-budget" relay-apply-result "$rc" "$failed")" ||
+   { note deferred; return 1; }
+ case "$decision" in
+   defer) note deferred; return 1 ;;
+   accept)
+     if [ "$(revision)" != "$expected" ]; then
+       rm -f "$D/switch"
+       note changed
+       return 1
+     fi
+     rm -f "$D/switch"
+     cool=$(( $(now)+600 ))
+     echo "$cool" > "$D/cool"
+     echo $(( $(now)+1800 )) > "$D/ban-$previous"
+     lastrev="$expected"
+     echo "$candidate $(date +%H:%M)" > "$D/last"
+     cp "$D/last" "$D/last-event"
+     note switched
+     return 1 ;;
+   restore)
+     if [ "$(revision)" != "$expected" ]; then
+       rm -f "$D/switch"
+       note changed
+       return 1
+     fi
+     (
+       flock -n 8 || exit 1
+       stable && [ "$(uci -q get passwall_smart.relay.preproxy_node)" = "$candidate" ] || exit 1
+       set_relay "$previous"
+     ) 8>"$S/apply.flock" || { note deferred; return 1; }
+     rm -f "$D/switch"
+     cool=$(( $(now)+120 ))
+     echo "$cool" > "$D/cool"
+     echo $(( $(now)+1800 )) > "$D/ban-$candidate"
+     lastrev="$(revision)"
+     note rolled_back
+     logger -t tk-relay "Standby apply failed; restored prior relay configuration"
+     "$C/incremental-apply" 9>&- </dev/null >/dev/null 2>&1 || note rollback_pending
+     return 1 ;;
+ esac
+ note deferred
+ return 1
 }
 cycle() {
+ if [ -f "$D/switch" ]; then finish_switch; return 1; fi
  [ "$(uci -q get passwall_smart.relay.auto_switch)" = 1 ] || { [ ! -f "$D/status" ] || rm -f "$D/status"; return 1; }
  rev="$(revision)"
  [ "$rev" = "$lastrev" ] || { since=""; rm -f "$D/last"; }
@@ -136,7 +212,7 @@ cycle() {
  while read -r next addr port; do
    [ "$next" != "$old" ] || continue
    until_at="$(cat "$D/ban-$next" 2>/dev/null || echo 0)"
-   eligible "$elapsed" "$(now)" "$cool" "$until_at" || continue
+   eligible "$(now)" "$since" "$cool" "$until_at" || continue
    [ "$host:$tcpport" != "$addr:$port" ] || continue
    check_pair "$addr" "$port" || continue
    test_run "$next" new || continue
@@ -145,20 +221,15 @@ cycle() {
    (
      flock -n 8 || exit 1
      stable && [ "$(uci -q get passwall_smart.relay.preproxy_node)" = "$old" ] || exit 1
-     rm -f "$D/uci/passwall_smart"
-     uci -q -P "$D/uci" set "passwall_smart.relay.preproxy_node=$next" &&
-       uci -q -P "$D/uci" commit passwall_smart &&
-       [ "$(uci -q get passwall_smart.relay.preproxy_node)" = "$next" ]
+     set_relay "$next" || exit 1
+     if ! printf '%s %s %s\n' "$old" "$next" "$(revision)" > "$D/switch.new" ||
+        ! mv "$D/switch.new" "$D/switch"; then
+       set_relay "$old"
+       exit 1
+     fi
    ) 8>"$S/apply.flock" || return 1
-   cool=$(( $(now)+600 ))
-   echo "$cool" > "$D/cool"
-   echo $(( $(now)+1800 )) > "$D/ban-$old"
-   lastrev="$(revision)"
-   echo "$next $(date +%H:%M)" > "$D/last"
-   cp "$D/last" "$D/last-event"
-   note applying
    logger -t tk-relay "Standby relay validated; applying switch"
-   "$C/incremental-apply" 9>&- </dev/null >/dev/null 2>&1 || note deferred
+   finish_switch
    return 1
  done < "$D/list"
  note none

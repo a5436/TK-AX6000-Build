@@ -23,7 +23,13 @@ if [ -s "$marker" ] && read -r saved first last n why <"$marker" &&
 fi
 while :; do
 stamp="$(cut -d. -f1 /proc/uptime)"
-result="$("$core/probe-proxy" "$port" detail)"
+if [ "$count" -gt 0 ]; then
+  result="$("$core/probe-proxy" "$port" detail)"
+else
+  result="$("$core/tk-deployment-budget" shared-detail "$slot" "$port" 2>/dev/null)" ||
+    result="$("$core/probe-proxy" "$port" detail)"
+fi
+[ "$result" != busy ] || { echo unverified; exit 0; }
 if [ "$result" = 204 ]; then
   dns="$(cat "$state/$slot.dns_port")"
   cache="$pool/dns-$slot"

@@ -599,26 +599,8 @@ end
 local health_pending, health_dir = {}, nil
 local batch_limit,fast_count,slow_count=6,0,0
 local function health_concurrency()
-  local mem=optional("/proc/meminfo")
-  local total=tonumber(mem:match("MemTotal:%s*(%d+)"))
-  local available=tonumber(mem:match("MemAvailable:%s*(%d+)"))
-  -- Compare without rounding (exactly 90% does not trigger protection).
-  local pressure=total and total>0 and available and available*10 < total
-  local flag="/var/run/passwall-smart-probe/pressure"
-  if total and available and available*20>=total*3 then os.remove(flag)
-  elseif pressure then
-    local f=io.open(flag,"w");if f then f:close() end
-  elseif total and available then
-    local f=io.open(flag,"r");if f then pressure=true;f:close() end
-  end
-  if pressure then return 1 end
-  local limit=6
-  if total and available and total>=1536*1024 then
-    local load=tonumber(optional("/proc/loadavg"):match("^[%d.]+"))
-    if load and load<2 and available>=768*1024 then limit=15
-    elseif load and load<3 and available>=512*1024 then limit=8 end
-  end
-  if optional("/var/run/passwall-smart-probe/cpu-high")=="1" then limit=math.min(limit,4) end
+  local value = tonumber(readcmd("/usr/libexec/passwall-smart/tk-deployment-budget 2>/dev/null"))
+  local limit = value and value % 1 == 0 and value >= 1 and value <= 30 and value or 1
   local requested=tonumber(os.getenv("PW_SMART_HEALTH_JOBS") or "") or limit
   return math.max(1,math.min(limit,math.floor(requested)))
 end
@@ -640,7 +622,7 @@ local function finish_health(job)
   local elapsed=uptime()-job.launched
   if verdict=="1" and elapsed<=4 then
     fast_count=fast_count+1;slow_count=0
-    if fast_count>=3 then batch_limit=math.min(15,batch_limit+2);fast_count=0 end
+    if fast_count>=3 then batch_limit=math.min(health_concurrency(),batch_limit+2);fast_count=0 end
   elseif elapsed>=10 then
     slow_count=slow_count+1;fast_count=0
     if slow_count>=3 then batch_limit=math.max(4,batch_limit-2);slow_count=0 end

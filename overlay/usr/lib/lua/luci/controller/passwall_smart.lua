@@ -316,7 +316,7 @@ function smart_quick_setup()
   end
   if message then
     http.prepare_content("application/json")
-    http.write_json({ code=0, data={ message=message } })
+    http.write(require("luci.jsonc").stringify({ code=0, data={ message=message } }))
     return
   end
   return call_passwall("quick_setup")
@@ -324,6 +324,249 @@ end
 
 function socks_import()
   luci.template.render("passwall_smart/socks_import")
+end
+
+local function vue_node_session()
+  local dispatcher = require "luci.dispatcher"
+  local sid = dispatcher.context and dispatcher.context.authsession
+  local token = dispatcher.context and dispatcher.context.authtoken
+  if http.getenv("REQUEST_METHOD") ~= "POST" or not sid or not token
+     or token ~= http.formvalue("token") then return nil end
+  local access = util.ubus("session", "access", {
+    ubus_rpc_session=sid, scope="uci", object="passwall", ["function"]="write"
+  })
+  return access and access.access and sid or nil
+end
+
+local function vue_node_reply(code, value, lock)
+  if lock then lock:close() end
+  http.status(code, code == 200 and "OK" or "Node request rejected")
+  http.header("Cache-Control", "no-store")
+  http.prepare_content("application/json")
+  http.write(require("luci.jsonc").stringify(value))
+end
+
+local function vue_node_lock()
+  local lock = require("nixio").open("/var/lock/tk-vue-nodes.lock", "w", "600")
+  if lock and lock:lock("tlock") then return lock end
+  if lock then lock:close() end
+end
+
+local xray_advanced = {
+  tls="flag", reality="flag", utls="flag", tls_serverName="host",
+  transport="transport", fingerprint="fingerprint", alpn="alpn",
+  ws_host="text", ws_path="text", grpc_serviceName="text",
+  httpupgrade_host="text", httpupgrade_path="text", xhttp_host="text", xhttp_path="text",
+  reality_publicKey="public_key", reality_shortId="short_id", reality_spiderX="text",
+}
+local advanced_options = {
+  transport={raw=true,tcp=true,mkcp=true,ws=true,grpc=true,httpupgrade=true,xhttp=true},
+  fingerprint={chrome=true,firefox=true,edge=true,safari=true,["360"]=true,qq=true,
+    ios=true,android=true,random=true,randomized=true,unsafe=true},
+  alpn={default=true,h3=true,h2=true,["h3,h2"]=true,["http/1.1"]=true,
+    ["h2,http/1.1"]=true,["h3,h2,http/1.1"]=true},
+}
+local function safe_advanced(kind,value)
+  if type(value)~="string" or #value>1024 or value:find("%c") then return false end
+  if kind=="flag" then return value=="0" or value=="1" end
+  if value=="" then return true end
+  if advanced_options[kind] then return advanced_options[kind][value] == true end
+  if kind=="host" then return #value<=253 and value:match("^[%w%.:%-]+$") ~= nil end
+  if kind=="short_id" then return #value<=16 and #value%2==0 and value:match("^%x+$")~=nil end
+  if kind=="public_key" then return #value<=128 and value:match("^[%w_%-+/=]+$")~=nil end
+  return true
+end
+
+function vue_node_edit()
+  local sid = vue_node_session()
+  if not sid then return vue_node_reply(403, {ok=false, error="session"}) end
+  local id = http.formvalue("id")
+  local op = http.formvalue("op")
+  local expected = http.formvalue("expected")
+  local name = http.formvalue("name")
+  if type(id) ~= "string" or #id > 128 or not id:match("^[%w_%-]+$")
+     or type(expected) ~= "string" or #expected > 1024 or (op ~= "rename" and op ~= "delete" and op ~= "details" and op ~= "update_endpoint")
+     or (op == "rename" and (type(name) ~= "string" or #name > 255 or name:find("%c") or trim(name)=="")) then
+    return vue_node_reply(400, {ok=false, error="input"})
+  end
+
+  local lock = vue_node_lock()
+  if not lock then return vue_node_reply(409, {ok=false, error="busy"}) end
+  local function reply(code, value) return vue_node_reply(code, value, lock) end
+  local cursor = uci.cursor()
+  cursor:set_session_id(sid)
+  local pending = cursor:changes("passwall")
+  if type(pending) ~= "table" or next(pending) then return reply(409, {ok=false, error="pending"}) end
+  local node = cursor:get_all("passwall", id)
+  if not node or node[".type"] ~= "nodes" then return reply(404, {ok=false, error="missing"}) end
+  local current = trim(node.remarks or "")
+  if (current ~= "" and current or id) ~= expected then return reply(409, {ok=false, error="stale"}) end
+
+  local protocol = node.type == "Socks" and "socks" or node.protocol
+  local with_password = {socks=true,http=true,trojan=true,ss=true,ssr=true,hysteria2=true,tuic=true,anytls=true}
+  local with_id = {vless=true,vmess=true,tuic=true}
+  local editable = with_password[protocol] or with_id[protocol]
+  local old_host, old_port = node.address or "", tostring(node.port or "")
+  if op == "details" or op == "update_endpoint" then
+    if not editable then return reply(400, {ok=false,error="unsupported"}) end
+    if op == "details" then
+      local advanced
+      if node.type=="Xray" then
+        advanced={}
+        for key in pairs(xray_advanced) do advanced[key]=node[key] or "" end
+      end
+      return reply(200, {ok=true, details={
+        address=old_host, port=old_port, protocol=protocol, advanced=advanced,
+        userEditable=(protocol=="socks" or protocol=="http"),
+        passwordEditable=not not with_password[protocol], uuidEditable=not not with_id[protocol],
+      }})
+    end
+  end
+
+  local saved
+  if op == "update_endpoint" then
+    if http.formvalue("old_address") ~= old_host or http.formvalue("old_port") ~= old_port
+       or http.formvalue("protocol") ~= protocol then return reply(409,{ok=false,error="stale"}) end
+    local host, port = http.formvalue("address"), http.formvalue("port")
+    local number = type(port) == "string" and port:match("^%d+$") and tonumber(port)
+    if type(host) ~= "string" or #host > 253 or host == "" or not host:match("^[%w%.:%-]+$")
+       or not number or number < 1 or number > 65535 then return reply(400,{ok=false,error="endpoint"}) end
+    local fields = {address=host, port=tostring(number)}
+    for key,kind in pairs(xray_advanced) do
+      local value = http.formvalue("advanced_"..key)
+      if value ~= nil then
+        if node.type~="Xray" or not safe_advanced(kind,value) then return reply(400,{ok=false,error="advanced"}) end
+        if http.formvalue("old_advanced_"..key) ~= (node[key] or "") then
+          return reply(409,{ok=false,error="stale"})
+        end
+        fields[key]=value
+      end
+    end
+    local tls, reality = fields.tls or node.tls, fields.reality or node.reality
+    if (fields.tls or fields.reality or fields.reality_publicKey)
+       and reality=="1" and (tls~="1" or (fields.reality_publicKey or node.reality_publicKey or "")=="") then
+      return reply(400,{ok=false,error="advanced"})
+    end
+    local change_user = http.formvalue("change_username") == "1"
+    local change_password = http.formvalue("change_password") == "1"
+    local change_uuid = http.formvalue("change_uuid") == "1"
+    if change_user then
+      local username = http.formvalue("username")
+      if (protocol ~= "socks" and protocol ~= "http") or type(username) ~= "string"
+         or #username > 255 or username:find("%c") then return reply(400,{ok=false,error="credential"}) end
+      fields.username = username
+    end
+    if change_password then
+      local password = http.formvalue("password")
+      if not with_password[protocol] or type(password) ~= "string" or #password > 4096
+         or password:find("%c") or (password=="" and protocol~="socks" and protocol~="http") then
+        return reply(400,{ok=false,error="credential"})
+      end
+      fields.password = password
+    end
+    if change_uuid then
+      local uuid = http.formvalue("uuid")
+      if not with_id[protocol] or type(uuid) ~= "string" or #uuid ~= 36
+         or not uuid:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") then
+        return reply(400,{ok=false,error="credential"})
+      end
+      fields.uuid = uuid
+    end
+    saved = true
+    for field,value in pairs(fields) do
+      if not cursor:set("passwall", id, field, value) then saved=false; break end
+    end
+  elseif op == "rename" then
+    saved = cursor:set("passwall", id, "remarks", trim(name))
+  else
+    if node[".anonymous"] ~= false then return reply(409, {ok=false, error="anonymous"}) end
+    local referenced = false
+    local function inspect(row)
+      for key,value in pairs(row) do
+        if type(key) == "string" and key:sub(1,1) ~= "." then
+          if value == id then referenced=true; return false end
+          if type(value) == "table" then
+            for _,entry in pairs(value) do
+              if entry == id then referenced=true; return false end
+            end
+          end
+        end
+      end
+    end
+    local bindings = cursor:foreach("passwall_smart", nil, inspect)
+    local config = cursor:foreach("passwall", nil, function(row)
+      if row[".name"] ~= id then return inspect(row) end
+    end)
+    if not bindings or not config then return reply(503, {ok=false, error="check"}) end
+    if referenced then return reply(409, {ok=false, error="referenced"}) end
+    saved = cursor:delete("passwall", id)
+  end
+  if not saved or not cursor:commit("passwall") then
+    cursor:revert("passwall")
+    return reply(503, {ok=false, error="commit"})
+  end
+  return reply(200, {ok=true})
+end
+
+function vue_socks_import()
+  local sid = vue_node_session()
+  if not sid then return vue_node_reply(403, {ok=false, error="session"}) end
+  local lock
+  local function reply(code, value) return vue_node_reply(code, value, lock) end
+  local raw = http.formvalue("links") or ""
+  if raw == "" or #raw > 131072 then return reply(400, {ok=false, error="size"}) end
+  local items, number = {}, 0
+  for line in raw:gmatch("[^\r\n]+") do
+    number = number + 1
+    local item, err = parse_socks(line)
+    if err or (item and (item.kind ~= "socks" or item.address:find("[%s/%c]")
+       or item.username:find("%c") or item.password:find("%c") or item.remarks:find("%c"))) then
+      return reply(400, {ok=false, error="link", line=number})
+    end
+    if item then
+      if #items >= 256 then return reply(400, {ok=false, error="size"}) end
+      if item.remarks == "" then item.remarks=string.format("SOCKS-%03d", number) end
+      items[#items+1] = item
+    end
+  end
+  if #items == 0 then return reply(400, {ok=false, error="empty"}) end
+
+  lock = vue_node_lock()
+  if not lock then
+    return reply(409, {ok=false, error="busy"})
+  end
+  local cursor = uci.cursor()
+  cursor:set_session_id(sid)
+  local pending = cursor:changes("passwall")
+  if type(pending) ~= "table" or next(pending) then
+    return reply(409, {ok=false, error="pending"})
+  end
+  local fs = require "nixio.fs"
+  local ids = {}
+  for _,item in ipairs(items) do
+    local uuid = (fs.readfile("/proc/sys/kernel/random/uuid") or ""):match("^[%x%-]+")
+    local id = uuid and ("tknode" .. uuid:gsub("-", ""))
+    local fields = {
+      passwall_smart="1", type="Socks", remarks=item.remarks,
+      address=item.address, port=item.port, username=item.username, password=item.password,
+    }
+    local saved = id and not cursor:get("passwall", id) and cursor:set("passwall", id, "nodes")
+    if saved then
+      for field,value in pairs(fields) do
+        if not cursor:set("passwall", id, field, value) then saved=false; break end
+      end
+    end
+    if not saved then
+      cursor:revert("passwall")
+      return reply(503, {ok=false, error="write"})
+    end
+    ids[#ids+1] = id
+  end
+  if not cursor:commit("passwall") then
+    cursor:revert("passwall")
+    return reply(503, {ok=false, error="commit"})
+  end
+  return reply(200, {ok=true, count=#ids, ids=ids})
 end
 
 function socks_import_run()
@@ -456,9 +699,9 @@ function index()
       "copy_node", "link_add_node", "set_node", "reassign_group",
       "save_node_list_opt", "delete_select_nodes", "clear_all_nodes",
       "fetch_certsha256", "gen_client_config", "update_config",
-      "socks_import_run", "node_delete", "quick_setup",
+      "socks_import_run", "node_delete", "quick_setup", "vue_socks_import", "vue_node_edit",
     }) do
-      local target = (name == "socks_import_run" or name == "node_delete")
+      local target = (name == "socks_import_run" or name == "node_delete" or name == "vue_socks_import" or name == "vue_node_edit")
                      and name or ("smart_" .. name)
       local leaf = entry({"admin", "phone", "do", name}, call(target), nil, order)
       leaf.dependent = false

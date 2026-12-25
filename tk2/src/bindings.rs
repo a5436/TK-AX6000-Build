@@ -58,6 +58,37 @@ fn summarize(raw: &[u8]) -> io::Result<Value> {
     }))
 }
 
+fn binding_rows(root: &Value) -> Option<&serde_json::Map<String, Value>> {
+    root.get("values")?.as_object()
+}
+
+fn listed_rows(rows: &serde_json::Map<String, Value>) -> Value {
+    let mut entries: Vec<_> = rows.iter().collect();
+    entries.sort_by_key(|(id, row)| {
+        (
+            row.get(".index")
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX),
+            *id,
+        )
+    });
+    Value::Array(
+        entries
+            .into_iter()
+            .map(|(id, row)| {
+                let field = |key| row.get(key).and_then(Value::as_str).unwrap_or("");
+                json!({
+                    "id": id,
+                    "name": field("name"),
+                    "mac": field("mac"),
+                    "mac2": field("mac2"),
+                    "node": field("node"),
+                })
+            })
+            .collect(),
+    )
+}
+
 pub fn read_summary() -> io::Result<Value> {
     let result = Command::new("/bin/ubus")
         .args([
@@ -73,7 +104,50 @@ pub fn read_summary() -> io::Result<Value> {
     if !result.status.success() {
         return Err(io::Error::other("Could not read device bindings via UCI"));
     }
-    summarize(&result.stdout)
+    let raw = result.stdout;
+    let mut summary = summarize(&raw)?;
+    let root: Value = serde_json::from_slice(&raw)?;
+    let rows = binding_rows(&root)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing UCI binding values"))?;
+    summary["entries"] = listed_rows(rows);
+    let inventory = crate::node_validation::inventory().unwrap_or(Value::Null);
+    summary["nodes"] = inventory
+        .as_array()
+        .map(|items| {
+            Value::Array(
+                items
+                    .iter()
+                    .filter(|item| item["selectable"] == true)
+                    .map(|item| json!({"id": item["id"], "label": item["label"]}))
+                    .collect(),
+            )
+        })
+        .unwrap_or(Value::Null);
+    summary["nodeInventory"] = inventory;
+    if let Ok(relay) = read_relay() {
+        summary["relay"] = relay;
+    }
+    Ok(summary)
+}
+
+fn read_relay() -> io::Result<Value> {
+    let request = r#"{"config":"passwall_smart","section":"relay"}"#;
+    let result = Command::new("/bin/ubus")
+        .args(["-S", "-t", "2", "call", "uci", "get", request])
+        .output()?;
+    if !result.status.success() {
+        return Err(io::Error::other("Could not read relay settings"));
+    }
+    let root: Value = serde_json::from_slice(&result.stdout)?;
+    let row = root["values"]
+        .as_object()
+        .ok_or_else(|| io::Error::other("Missing relay settings"))?;
+    let relay = |key| row.get(key).and_then(Value::as_str).unwrap_or("");
+    Ok(json!({
+        "enabled": relay("enabled")=="1",
+        "autoSwitch": relay("auto_switch")=="1",
+        "node": relay("preproxy_node"),
+    }))
 }
 
 #[cfg(test)]
@@ -93,6 +167,19 @@ mod tests {
                 "rules":3,"boundRules":2,"devices":2,"duplicateMacs":1,"invalidMacFields":1
             })
         );
+    }
+
+    #[test]
+    fn lists_bindings_in_uci_order_and_only_lists_ui_fields() {
+        let data = json!({"values":{
+            "first_name":{"name":"B355",".index":1,"private":"ignore"},
+            "second_name":{"name":"Phone",".index":0}
+        }});
+        let rows = binding_rows(&data).unwrap();
+        let entries = listed_rows(rows);
+        assert_eq!(entries[0]["id"], "second_name");
+        assert_eq!(entries[1]["name"], "B355");
+        assert!(entries[1].get("private").is_none());
     }
 
     #[test]

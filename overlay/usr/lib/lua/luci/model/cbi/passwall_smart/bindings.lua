@@ -326,12 +326,148 @@ function s.remove(self,section)
   return result
 end
 local batch_remove = {}
+local vue_action
+local function require_clean_session(self)
+  local pending = self.uci:changes()
+  if type(pending) ~= "table" or next(pending) then
+    error("Another configuration edit is pending")
+  end
+end
+local function read_vue_binding(self)
+  local values = {}
+  for _,key in ipairs({"name", "mac", "mac2", "node"}) do
+    local value = self:formvalue("tk_binding_" .. key)
+    if type(value) ~= "string" or #value > 1024 or value:find("%c") then
+      error("Invalid binding input")
+    end
+    if (key == "mac" or key == "mac2") and value ~= ""
+       and not value:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+      error("Invalid MAC address")
+    end
+    values[key] = value
+  end
+  if values.node ~= "" and not validate_selection(node, values.node, "") then
+    error("Invalid node selection")
+  end
+  return values
+end
+
+local function apply_vue_action(self, op)
+  require_clean_session(self)
+  if op == "relay" then
+    local ok, before = pcall(jsonc.parse, self:formvalue("tk_relay_snapshot") or "")
+    local current = self.uci:get_all("passwall_smart","relay")
+    if not ok or type(before) ~= "table" or type(current) ~= "table"
+       or before.node ~= (current.preproxy_node or "")
+       or before.enabled ~= (current.enabled == "1")
+       or before.autoSwitch ~= (current.auto_switch == "1") then
+      error("Relay configuration changed, reload first")
+    end
+    local selected = self:formvalue("tk_relay_node")
+    local mode = self:formvalue("tk_relay_enabled")
+    local auto = self:formvalue("tk_relay_auto")
+    if type(selected) ~= "string" or #selected > 128
+       or (mode ~= "0" and mode ~= "1") or (auto ~= "0" and auto ~= "1") then
+      error("Invalid relay request")
+    end
+    if selected ~= before.node and selected ~= "" then
+      local candidate = self.uci:get_all("passwall",selected)
+      local protocol = candidate and candidate.protocol
+      if not candidate or candidate[".type"] ~= "nodes" or candidate.passwall_smart=="1"
+         or not candidate.type or candidate.type=="Socks" or type(protocol)~="string"
+         or protocol=="socks" or protocol=="http" or protocol:sub(1,1)=="_"
+         or not validate_selection(relay_node,selected,"relay") then error("Invalid relay node") end
+    end
+    if auto=="1" and (mode~="1" or selected=="") then error("Automatic switch requires a primary relay") end
+    local saved = self.uci:set("passwall_smart","relay","enabled",mode)
+      and self.uci:set("passwall_smart","relay","auto_switch",auto)
+      and self.uci:set("passwall_smart","relay","preproxy_node",selected)
+    if not saved then self.uci:revert("passwall_smart"); error("Cannot save relay settings") end
+  elseif op == "order" then
+    local ok, submitted = pcall(jsonc.parse,self:formvalue("tk_binding_order") or "")
+    local current, original_order = {}, {}
+    if not ok or type(submitted)~="table" or type(submitted.before)~="table" then error("Invalid binding order") end
+    local read = self.uci:foreach("passwall_smart",nil,function(row)
+      current[#current+1] = row[".name"]
+      if row[".type"]=="binding" then original_order[#original_order+1]=row[".name"] end
+    end)
+    if not read or #original_order ~= #submitted.before then error("Binding list changed, reload first") end
+    local offset
+    for i,id in ipairs(original_order) do
+      if submitted.before[i] ~= id then error("Binding order changed, reload first") end
+      if submitted.id==id then offset=i end
+    end
+    if submitted.direction~=-1 and submitted.direction~=1 then error("Invalid move direction") end
+    local other=offset and offset+submitted.direction
+    if not other or not original_order[other] then error("Invalid move target") end
+    local first,second=original_order[offset],original_order[other]
+    for index,id in ipairs(current) do
+      if id==first then current[index]=second elseif id==second then current[index]=first end
+    end
+    if not self.uci:reorder("passwall_smart", current) then
+      self.uci:revert("passwall_smart"); error("Cannot save binding order")
+    end
+  elseif op == "create" then
+    local values = read_vue_binding(self)
+    local ok, result = pcall(function()
+      local id = assert(self.uci:add("passwall_smart", "binding"))
+      for field,value in pairs(values) do
+        if value ~= "" then assert(stage_binding(self, id, field, value)) end
+      end
+    end)
+    if not ok then self.uci:revert("passwall_smart"); error(result) end
+  elseif op == "delete" then
+    local snapshot = self:formvalue("tk_row_snapshot") or ""
+    local ok, previous = pcall(jsonc.parse, snapshot)
+    if not ok or type(previous) ~= "table" or type(previous.id) ~= "string"
+       or not previous.id:match("^[%w_%-]+$") or self.uci:get("passwall_smart",previous.id) ~= "binding" then
+      error("Invalid binding snapshot")
+    end
+    for _,key in ipairs({"name","mac","mac2","node"}) do
+      if previous[key] ~= (self.uci:get("passwall_smart",previous.id,key) or "") then
+        error("Binding changed, reload first")
+      end
+    end
+    assert(self.uci:delete("passwall_smart",previous.id), "Cannot remove binding")
+    remember(previous.mac)
+    remember(previous.mac2)
+  else
+    error("Invalid binding action")
+  end
+  self.changed = true
+  self.flow.autoapply = true
+end
 function m.on_parse(self)
+  vue_action = self:formvalue("tk_binding_action")
+  if vue_action then
+    apply_vue_action(self, vue_action)
+    return
+  end
   for _, section in ipairs(s:cfgsections()) do
     if self:formvalue(row_save:cbid(section)) then
       selected_row = section
       self.flow.autoapply = true
       break
+    end
+  end
+  local snapshot = self:formvalue("tk_row_snapshot")
+  if snapshot then
+    require_clean_session(self)
+    local ok, previous = pcall(jsonc.parse, snapshot)
+    if not ok or type(previous) ~= "table" or not selected_row or previous.id ~= selected_row then
+      error("Invalid binding snapshot")
+    end
+    for _, key in ipairs({"name", "mac", "mac2", "node"}) do
+      local current = self.uci:get("passwall_smart", selected_row, key) or ""
+      if previous[key] ~= current then error("Binding changed, reload first") end
+      local new = self:formvalue("cbid.passwall_smart." .. selected_row .. "." .. key)
+      if type(new) ~= "string" then error("Binding field missing") end
+      if key == "node" and new ~= current and new ~= "" then
+        local accepted, reason = validate_selection(node, new, selected_row)
+        if not accepted then error(reason or "Invalid node selection") end
+      end
+      if (key == "mac" or key == "mac2") and new ~= ""
+         and not new:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then error("Invalid MAC address") end
     end
   end
   if not selected_row then
@@ -364,7 +500,10 @@ function m.on_before_save(self)
   local fs = require "nixio.fs"
   local id = (fs.readfile("/proc/sys/kernel/random/uuid") or ""):match("^[%x%-]+")
   local stamp = (fs.readfile("/proc/uptime") or ""):match("^%d+")
-  if not id or not stamp then return end
+  if not id or not stamp then
+    if vue_action then self.uci:revert("passwall_smart"); error("Cannot prepare binding release") end
+    return
+  end
   local dir = "/var/run/tk-guard/edit-"
   local previous = self.uci:get("passwall_smart","relay","tk_guard_edit")
   if type(previous)=="string" and previous:match("^[%x%-]+$") then
@@ -375,14 +514,21 @@ function m.on_before_save(self)
   end
   local lines = {stamp}
   for addr in pairs(removed) do lines[#lines+1] = addr end
-  if fs.writefile(dir..id,table.concat(lines,"\n").."\n") then
-    self.uci:set("passwall_smart","relay","tk_guard_edit",id)
+  local ticket = dir..id
+  local recorded = fs.writefile(ticket,table.concat(lines,"\n").."\n")
+    and self.uci:set("passwall_smart","relay","tk_guard_edit",id)
+  if vue_action and not recorded then
+    fs.unlink(ticket)
+    self.uci:revert("passwall_smart")
+    error("Cannot prepare binding release")
   end
 end
 function relay.parse(self, ...)
+  if vue_action then return end
   if not selected_row then return NamedSection.parse(self, ...) end
 end
 function s.parse(self, ...)
+  if vue_action then return end
   if not selected_row then return TypedSection.parse(self, ...) end
   local cfgsections, addremove, sortable = self.cfgsections, self.addremove, self.sortable
   self.cfgsections = function() return { selected_row } end

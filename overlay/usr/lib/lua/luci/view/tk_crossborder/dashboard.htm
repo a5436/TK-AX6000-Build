@@ -8,7 +8,8 @@
 </head>
 <body class="tk-dashboard-page">
 <a class="dashboard-back" href="<%=luci.dispatcher.build_url('admin', 'overview')%>">返回概览</a>
-<div id="tk-dashboard" data-bindings="<%=luci.dispatcher.build_url('admin', 'tk_dashboard', 'bindings')%>" data-events="<%=luci.dispatcher.build_url('admin', 'tk_dashboard', 'events')%>" data-endpoint="<%=luci.dispatcher.build_url('admin', 'tk_dashboard', 'status')%>"></div>
+<% local xml = require "luci.xml" %>
+<div id="tk-dashboard" data-apply="<%=luci.dispatcher.build_url('admin', 'uci', 'apply_rollback')%>" data-confirm="<%=luci.dispatcher.build_url('admin', 'uci', 'confirm')%>" data-token="<%=xml.pcdata(luci.dispatcher.context.authtoken or "")%>" data-node-page="<%=luci.dispatcher.build_url('admin', 'phone', 'pages', 'nodes')%>" data-node-mutation="<%=luci.dispatcher.build_url('admin', 'phone', 'do', 'vue_node_edit')%>" data-node-edit="<%=luci.dispatcher.build_url('admin', 'phone', 'pages', 'node_config')%>" data-socks-import="<%=luci.dispatcher.build_url('admin', 'phone', 'do', 'vue_socks_import')%>" data-node-import="<%=luci.dispatcher.build_url('admin', 'phone', 'do', 'quick_setup')%>" data-manage-bindings="<%=luci.dispatcher.build_url('admin', 'phone', 'pages', 'bindings')%>" data-bindings="<%=luci.dispatcher.build_url('admin', 'tk_dashboard', 'bindings')%>" data-events="<%=luci.dispatcher.build_url('admin', 'tk_dashboard', 'events')%>" data-endpoint="<%=luci.dispatcher.build_url('admin', 'tk_dashboard', 'status')%>"></div>
 <script type="module" src="/luci-static/tk-dashboard/dashboard.js"></script>
 </body>
 </html>

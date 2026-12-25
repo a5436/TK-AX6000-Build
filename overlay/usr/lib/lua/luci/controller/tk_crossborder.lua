@@ -1826,7 +1826,7 @@ function rust_status()
     http.write("{}")
     return
   end
-  http.write(jsonc.stringify({ deploymentLimit = snapshot.deploymentLimit }))
+  http.write(jsonc.stringify({ deploymentLimit = snapshot.deploymentLimit, detectionLimit = snapshot.detectionLimit, memoryProtection = snapshot.memoryProtection, runtime = snapshot.runtime, traffic = snapshot.traffic }))
 end
 
 function rust_status_events()
@@ -1847,7 +1847,7 @@ function rust_status_events()
           local parsed, snapshot = pcall(jsonc.parse, data)
           if parsed and type(snapshot) == "table" and type(snapshot.deploymentLimit) == "number" then
             http.write("event: status\ndata: " ..
-              jsonc.stringify({ deploymentLimit = snapshot.deploymentLimit }) .. "\n\n")
+              jsonc.stringify({ deploymentLimit = snapshot.deploymentLimit, detectionLimit = snapshot.detectionLimit, memoryProtection = snapshot.memoryProtection, runtime = snapshot.runtime, traffic = snapshot.traffic }) .. "\n\n")
           end
         elseif event == "unavailable" then
           http.write("event: unavailable\ndata: {}\n\n")
