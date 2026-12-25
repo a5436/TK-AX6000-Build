@@ -1873,5 +1873,18 @@ function rust_binding_summary()
     http.write("{}")
     return
   end
+  local inventory = type(summary.nodeInventory) == "table" and summary.nodeInventory or {}
+  for i, item in ipairs(inventory) do
+    if item.id == "simpleshunt" and item.protocol == "_shunt" then
+      table.remove(summary.nodeInventory, i)
+      for j, option in ipairs(summary.nodes or {}) do
+        if option.id == item.id then
+          table.remove(summary.nodes, j)
+          break
+        end
+      end
+      break
+    end
+  end
   http.write(jsonc.stringify(summary))
 end

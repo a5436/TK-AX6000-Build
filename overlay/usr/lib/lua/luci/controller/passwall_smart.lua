@@ -210,6 +210,7 @@ function clear_all_nodes()
   cursor:foreach("passwall", "nodes", function(node)
     -- The shipped shunt node is the router's own; clearing "all nodes" is about
     -- the imported ones.
+    if node[".name"] == "simpleshunt" and node.protocol == "_shunt" then return end
     if node[".name"] ~= "myshunt" then ids[#ids + 1] = node[".name"] end
   end)
   remove_nodes(table.concat(ids, ","))

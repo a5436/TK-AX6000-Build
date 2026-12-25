@@ -184,30 +184,22 @@ jobs:
     - name: 收集产物
       run: |
         mkdir -p output
-        find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -type f \( -name '*redmi-router-ax6000*' -o -name 'sha256sums' -o -name '*.manifest' \) -exec cp -v {} output/ \;
-        cd output
-        # The image names already carry the Chinese product name set through
-        # CONFIG_VERSION_MANUFACTURER, so they are left exactly as the build
-        # produced them. Renaming them to ASCII only made them harder to match
-        # against the system's own name.
-        echo "--- collected ---"
-        ls -l
-        # A stock-layout build must produce the vendor U-Boot web recovery
-        # image (factory.bin, a complete UBI written with a .bin name) and a
-        # sysupgrade image. Fail loudly rather than upload something the
-        # vendor bootloader cannot take.
-        test -n "$(find . -maxdepth 1 -name '*factory.bin' -print -quit)" || { echo "ERROR: no factory.bin produced"; exit 1; }
-        test -n "$(find . -maxdepth 1 -name '*sysupgrade.bin' -print -quit)" || { echo "ERROR: no sysupgrade.bin produced"; exit 1; }
-        if find . -maxdepth 1 -name '*.itb' | grep -q .; then
-          echo "ERROR: an .itb image was produced; the target is the wrong layout"; exit 1
-        fi
-        # Verify the produced sysupgrade filesystem, not just Kconfig.
-        set -- ./*filogic.manifest
+        target=openwrt/bin/targets/mediatek/filogic
+        for kind in factory sysupgrade; do
+          set -- "$target"/*-xiaomi_redmi-router-ax6000-squashfs-"$kind".bin
+          if [ "$#" -ne 1 ] || [ ! -s "$1" ]; then
+            echo "::error::Expected one stock AX6000 $kind image"
+            exit 1
+          fi
+          cp -v "$1" output/
+        done
+        set -- "$target"/*filogic.manifest
         test "$#" -eq 1 && test -f "$1"
         for pkg in luci-nginx nginx-ssl nginx-ssl-util nginx-mod-luci nginx-mod-ubus uwsgi uwsgi-luci-support uwsgi-cgi-plugin uwsgi-syslog-plugin; do
           awk -v pkg="$pkg" '$1 == pkg && $2 == "-" { found=1 } END { exit !found }' "$1" ||
             { echo "::error::Required web package $pkg missing from image manifest"; exit 1; }
         done
+        cd output
         set -- ./*-squashfs-sysupgrade.bin
         test "$#" -eq 1 && test -f "$1"
         image="$1"
@@ -225,7 +217,7 @@ jobs:
             { echo "::error::Firmware source mismatch for /$path"; exit 1; }
         done
         cp "$GITHUB_WORKSPACE/root-password.enc" .
-        sha256sum * > TK跨境系统-SHA256SUMS.txt
+        sha256sum *.bin root-password.enc > TK跨境系统-SHA256SUMS.txt
     - name: 写入刷机说明
       run: |
         cd output

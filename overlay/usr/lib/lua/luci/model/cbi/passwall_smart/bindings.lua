@@ -39,6 +39,9 @@ m.uci:foreach("passwall_smart", "binding", function(binding)
   add_hint(binding.mac2, label)
 end)
 local nodes, node_ids = {}, {}
+local function simple_shunt(node)
+  return node[".name"] == "simpleshunt" and node.protocol == "_shunt"
+end
 
 -- The remarks repeat (the same provider numbering appears on every server
 -- group), so a bare remark cannot tell two nodes apart in a dropdown - picking
@@ -58,6 +61,7 @@ local function node_label(s)
 end
 
 m.uci:foreach("passwall", "nodes", function(s)
+  if simple_shunt(s) then return end
   node_ids[s[".name"]] = true
   nodes[#nodes + 1] = { id = s[".name"], label = node_label(s) }
 end)
@@ -82,6 +86,7 @@ local relay_node = relay:option(ListValue, "preproxy_node", translate("统一前
 relay_node.rmempty = true
 relay_node:value("", translate("-- 未选择 --"))
 m.uci:foreach("passwall", "nodes", function(n)
+  if simple_shunt(n) then return end
   -- The relay has to be a node we can dial directly, so the SOCKS/HTTP
   -- upstreams imported for the devices are not offered here.
   if n.passwall_smart ~= "1" and n.type and n.type ~= "Socks"

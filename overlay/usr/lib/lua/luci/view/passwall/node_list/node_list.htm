@@ -2113,7 +2113,9 @@ tr.pw-row-hidden {
 
 	function loadNodeList() {
 		XHR.get('<%=api.url("get_node")%>', null, function(x, result) {
-			var node_list = Array.isArray(result) ? result : [];
+			var node_list = Array.isArray(result) ? result.filter(function(node) {
+				return node[".name"] !== "simpleshunt" || node.protocol !== "_shunt";
+			}) : [];
 			window._pwNodeByIdMap = {};
 			for (var ni = 0; ni < node_list.length; ni++) {
 				if (node_list[ni] && node_list[ni][".name"]) {
